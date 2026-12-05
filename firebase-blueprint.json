@@ -94,11 +94,11 @@
         },
         "totalPossibleWords": {
           "type": "integer",
-          "description": "Total possible words in the puzzle rack."
+          "description": "Total possible words in the puzzle."
         },
         "letters": {
           "type": "string",
-          "description": "Scrambled letter rack used in this round."
+          "description": "Theme code used in this round."
         },
         "durationSeconds": {
           "type": "integer",
@@ -175,6 +175,68 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DuelChallenge": {
+      "title": "DuelChallenge",
+      "description": "Real-time 1v1 split-screen Word Search duel between two authenticated leaderboard players.",
+      "type": "object",
+      "properties": {
+        "challengerId": { "type": "string" },
+        "challengerName": { "type": "string" },
+        "opponentId": { "type": "string" },
+        "opponentName": { "type": "string" },
+        "participantUids": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Exact [challengerId, opponentId] pair for participant security queries."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "ACTIVE", "COMPLETED", "DECLINED", "CANCELLED"]
+        },
+        "modeId": {
+          "type": "string",
+          "enum": ["TIME_KILLER_45S", "TIME_KILLER_2M"]
+        },
+        "durationSeconds": { "type": "integer" },
+        "boardSeed": { "type": "integer" },
+        "challengerScore": { "type": "integer" },
+        "challengerWords": { "type": "integer" },
+        "challengerBoards": { "type": "integer" },
+        "challengerLastWord": { "type": "string" },
+        "challengerDone": { "type": "boolean" },
+        "opponentScore": { "type": "integer" },
+        "opponentWords": { "type": "integer" },
+        "opponentBoards": { "type": "integer" },
+        "opponentLastWord": { "type": "string" },
+        "opponentDone": { "type": "boolean" },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "challengerId",
+        "challengerName",
+        "opponentId",
+        "opponentName",
+        "participantUids",
+        "status",
+        "modeId",
+        "durationSeconds",
+        "boardSeed",
+        "challengerScore",
+        "challengerWords",
+        "challengerBoards",
+        "challengerLastWord",
+        "challengerDone",
+        "opponentScore",
+        "opponentWords",
+        "opponentBoards",
+        "opponentLastWord",
+        "opponentDone",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -189,6 +251,10 @@
     "/leaderboard/{entryId}": {
       "schema": { "$ref": "#/entities/LeaderboardEntry" },
       "description": "Global leaderboard high-score entries readable by authenticated players and writable only by the owning player."
+    },
+    "/duel_challenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/DuelChallenge" },
+      "description": "Real-time 1v1 challenge sessions scoped exclusively to the two participating players."
     }
   }
 }

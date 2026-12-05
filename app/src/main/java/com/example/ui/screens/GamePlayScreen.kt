@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -31,6 +30,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEvents
@@ -67,26 +68,25 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.GameMode
 import com.example.model.GridCell
+import com.example.model.PlacedWord
+import com.example.model.WordSearchBoard
 import com.example.ui.theme.AmberGold
-import com.example.ui.theme.BerryPink
 import com.example.ui.theme.CobaltSecondary
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.EmeraldTertiary
 import com.example.ui.theme.FredokaFontFamily
-import com.example.ui.theme.IndigoViolet
 import com.example.ui.theme.JetBrainsMonoFontFamily
-import com.example.ui.theme.SkyCyan
 import com.example.viewmodel.GameSessionState
-import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-private val WordPillPalette = listOf(
+internal val WordPillPalette = listOf(
     Color(0xFFEF4444), // Red
     Color(0xFF2563EB), // Cobalt Blue
     Color(0xFF22C55E), // Green
@@ -100,6 +100,9 @@ private val WordPillPalette = listOf(
 @Composable
 fun GamePlayScreen(
     session: GameSessionState,
+    soundEnabled: Boolean,
+    onToggleSound: () -> Unit,
+    onSwipeCellChanged: () -> Unit,
     readDraggedWord: (GridCell, GridCell) -> String,
     onSubmitSelection: (GridCell, GridCell) -> Unit,
     onUseHint: () -> Unit,
@@ -135,6 +138,9 @@ fun GamePlayScreen(
         } else {
             ActiveWordSearchContent(
                 session = session,
+                soundEnabled = soundEnabled,
+                onToggleSound = onToggleSound,
+                onSwipeCellChanged = onSwipeCellChanged,
                 readDraggedWord = readDraggedWord,
                 onSubmitSelection = onSubmitSelection,
                 onUseHint = onUseHint,
@@ -152,6 +158,9 @@ fun GamePlayScreen(
 @Composable
 private fun ActiveWordSearchContent(
     session: GameSessionState,
+    soundEnabled: Boolean,
+    onToggleSound: () -> Unit,
+    onSwipeCellChanged: () -> Unit,
     readDraggedWord: (GridCell, GridCell) -> String,
     onSubmitSelection: (GridCell, GridCell) -> Unit,
     onUseHint: () -> Unit,
@@ -186,15 +195,27 @@ private fun ActiveWordSearchContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(
-                onClick = onFinishEarly,
-                modifier = Modifier.testTag("end_round_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "End round",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onFinishEarly,
+                    modifier = Modifier.testTag("end_round_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "End round",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = onToggleSound,
+                    modifier = Modifier.testTag("sound_toggle_button")
+                ) {
+                    Icon(
+                        imageVector = if (soundEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                        contentDescription = if (soundEnabled) "Mute sound effects" else "Enable sound effects",
+                        tint = if (soundEnabled) CobaltSecondary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             Surface(
@@ -355,7 +376,7 @@ private fun ActiveWordSearchContent(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Classic Word Search Grid Card (crisp white paper background with colorful pill capsules!)
+        // Classic Word Search Grid Card
         Card(
             shape = MaterialTheme.shapes.large,
             colors = CardDefaults.cardColors(containerColor = Color.White),
@@ -367,10 +388,15 @@ private fun ActiveWordSearchContent(
                 .testTag("word_search_grid")
         ) {
             WordSearchGridCanvas(
-                session = session,
+                board = session.board,
+                foundWords = session.foundWords,
+                hintedCell = session.hintedCell,
                 dragStart = dragStart,
                 dragEnd = dragEnd,
                 onDragUpdated = { start, end ->
+                    if (end != null && end != dragEnd) {
+                        onSwipeCellChanged()
+                    }
                     dragStart = start
                     dragEnd = end
                 },
@@ -386,7 +412,7 @@ private fun ActiveWordSearchContent(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Word Bank Header + Hint Button
+        // Word Bank Header + Limited Hint Button
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -397,8 +423,10 @@ private fun ActiveWordSearchContent(
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onBackground
             )
+            val hasHints = session.hintsRemaining > 0
             FilledTonalButton(
                 onClick = onUseHint,
+                enabled = hasHints,
                 modifier = Modifier
                     .height(40.dp)
                     .testTag("hint_button"),
@@ -407,74 +435,94 @@ private fun ActiveWordSearchContent(
                 Icon(
                     imageVector = Icons.Rounded.Lightbulb,
                     contentDescription = null,
-                    tint = AmberGold,
+                    tint = if (hasHints) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Hint", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    text = if (hasHints) "Hint (${session.hintsRemaining})" else "No Hints",
+                    style = MaterialTheme.typography.labelLarge
+                )
             }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Target Word Bank Chips (matching colorful capsules when found!)
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            session.board.placedWords.forEach { placed ->
-                val isFound = placed.word in session.foundWordNames
-                val pillColor = WordPillPalette[placed.colorIndex % WordPillPalette.size]
-                Surface(
-                    color = if (isFound) pillColor else MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(50),
-                    border = if (isFound) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    tonalElevation = if (isFound) 0.dp else 1.dp
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (isFound) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                        }
-                        Text(
-                            text = placed.word,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            textDecoration = if (isFound) TextDecoration.LineThrough else TextDecoration.None,
-                            color = if (isFound) Color.White else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
-        }
+        WordChipBank(
+            placedWords = session.board.placedWords,
+            foundWordNames = session.foundWordNames
+        )
 
         Spacer(modifier = Modifier.height(12.dp))
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WordSearchGridCanvas(
-    session: GameSessionState,
+internal fun WordChipBank(
+    placedWords: List<PlacedWord>,
+    foundWordNames: Set<String>,
+    compact: Boolean = false
+) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
+    ) {
+        placedWords.forEach { placed ->
+            val isFound = placed.word in foundWordNames
+            val pillColor = WordPillPalette[placed.colorIndex % WordPillPalette.size]
+            Surface(
+                color = if (isFound) pillColor else MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(50),
+                border = if (isFound) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                tonalElevation = if (isFound) 0.dp else 1.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(
+                        horizontal = if (compact) 9.dp else 12.dp,
+                        vertical = if (compact) 4.dp else 6.dp
+                    ),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isFound) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(if (compact) 12.dp else 14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                    Text(
+                        text = placed.word,
+                        style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        textDecoration = if (isFound) TextDecoration.LineThrough else TextDecoration.None,
+                        color = if (isFound) Color.White else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WordSearchGridCanvas(
+    board: WordSearchBoard,
+    foundWords: List<PlacedWord>,
+    hintedCell: GridCell?,
     dragStart: GridCell?,
     dragEnd: GridCell?,
     onDragUpdated: (GridCell?, GridCell?) -> Unit,
-    onDragFinished: (GridCell?, GridCell?) -> Unit
+    onDragFinished: (GridCell?, GridCell?) -> Unit,
+    overrideLetterSize: TextUnit? = null
 ) {
-    val board = session.board
     val rows = board.rows
     val cols = board.cols
 
-    val foundCells = remember(session.foundWords) {
-        session.foundWords.flatMap { it.cells() }.toSet()
+    val foundCells = remember(foundWords) {
+        foundWords.flatMap { it.cells() }.toSet()
     }
 
     val activeCells = remember(dragStart, dragEnd) {
@@ -542,7 +590,6 @@ private fun WordSearchGridCanvas(
                     }
                 }
         ) {
-            // Layer 1: Colorful pill capsules behind letters
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val cW = size.width / cols
                 val cH = size.height / rows
@@ -552,17 +599,15 @@ private fun WordSearchGridCanvas(
                     return Offset((col + 0.5f) * cW, (row + 0.5f) * cH)
                 }
 
-                // Subtle hint highlight if user tapped Hint
-                session.hintedCell?.let { hint ->
+                hintedCell?.let { hint ->
                     drawCircle(
-                        color = AmberGold.copy(alpha = 0.38f),
+                        color = AmberGold.copy(alpha = 0.42f),
                         radius = minOf(cW, cH) * 0.44f,
                         center = cellCenter(hint.row, hint.col)
                     )
                 }
 
-                // Found word solid rounded capsules (just like the screenshot!)
-                session.foundWords.forEach { placed ->
+                foundWords.forEach { placed ->
                     val pillColor = WordPillPalette[placed.colorIndex % WordPillPalette.size]
                     drawLine(
                         color = pillColor,
@@ -573,7 +618,6 @@ private fun WordSearchGridCanvas(
                     )
                 }
 
-                // Active drag capsule
                 if (dragStart != null && dragEnd != null) {
                     drawLine(
                         color = CobaltSecondary.copy(alpha = 0.40f),
@@ -585,8 +629,7 @@ private fun WordSearchGridCanvas(
                 }
             }
 
-            // Layer 2: Crisp centered uppercase letters
-            val letterFontSize = when {
+            val letterFontSize = overrideLetterSize ?: when {
                 cols <= 8 -> 20.sp
                 cols == 9 -> 18.sp
                 else -> 16.sp
@@ -639,17 +682,16 @@ private fun snapToEightDirections(
     }
 
     val angleDeg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble()))
-    // Snap angle to nearest 45 degrees (8 directions)
     val sector = ((angleDeg / 45.0).roundToInt() + 8) % 8
     val (dr, dc) = when (sector) {
-        0 -> 0 to 1     // Right
-        1 -> 1 to 1     // Down-Right
-        2 -> 1 to 0     // Down
-        3 -> 1 to -1    // Down-Left
-        4 -> 0 to -1    // Left
-        5 -> -1 to -1   // Up-Left
-        6 -> -1 to 0    // Up
-        else -> -1 to 1 // Up-Right
+        0 -> 0 to 1
+        1 -> 1 to 1
+        2 -> 1 to 0
+        3 -> 1 to -1
+        4 -> 0 to -1
+        5 -> -1 to -1
+        6 -> -1 to 0
+        else -> -1 to 1
     }
 
     val unitStep = if (dr != 0 && dc != 0) hypot(cellW, cellH) else if (dr != 0) cellH else cellW

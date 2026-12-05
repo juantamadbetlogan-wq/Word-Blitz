@@ -162,3 +162,59 @@ data class WordSearchBoard(
     val themeCode: String
         get() = themeName.uppercase().replace(Regex("[^A-Z0-9]"), "").take(16).padEnd(4, 'X')
 }
+
+fun defaultHintsForMode(mode: GameMode): Int = when (mode) {
+    GameMode.TIME_KILLER_45S -> 1
+    GameMode.TIME_KILLER_2M -> 2
+    GameMode.TIME_KILLER_5M -> 3
+    GameMode.DAILY_CHALLENGE -> 2
+}
+
+enum class DuelStatus {
+    PENDING,
+    ACTIVE,
+    COMPLETED,
+    DECLINED,
+    CANCELLED;
+
+    companion object {
+        fun fromRaw(raw: String?): DuelStatus {
+            return entries.firstOrNull { it.name == raw } ?: PENDING
+        }
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class DuelChallenge(
+    @DocumentId val id: String = "",
+    val challengerId: String = "",
+    val challengerName: String = "Player",
+    val opponentId: String = "",
+    val opponentName: String = "Opponent",
+    val participantUids: List<String> = emptyList(),
+    val status: String = DuelStatus.PENDING.name,
+    val modeId: String = GameMode.TIME_KILLER_45S.id,
+    val durationSeconds: Long = 45L,
+    val boardSeed: Long = 0L,
+    val challengerScore: Long = 0L,
+    val challengerWords: Long = 0L,
+    val challengerBoards: Long = 0L,
+    val challengerLastWord: String = "",
+    val challengerDone: Boolean = false,
+    val opponentScore: Long = 0L,
+    val opponentWords: Long = 0L,
+    val opponentBoards: Long = 0L,
+    val opponentLastWord: String = "",
+    val opponentDone: Boolean = false,
+    @ServerTimestamp val startedAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val parsedStatus: DuelStatus
+        get() = DuelStatus.fromRaw(status)
+
+    val parsedMode: GameMode
+        get() = GameMode.fromId(modeId)
+}
+

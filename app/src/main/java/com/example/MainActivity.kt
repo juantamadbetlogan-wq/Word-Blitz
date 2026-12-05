@@ -28,6 +28,7 @@ import com.example.engine.PuzzleEngine
 import com.example.ui.screens.AuthGateScreen
 import com.example.ui.screens.GamePlayScreen
 import com.example.ui.screens.HomeHubScreen
+import com.example.ui.screens.SplitScreenDuelScreen
 import com.example.ui.screens.WelcomeScreen
 import com.example.ui.theme.WordRushTheme
 import com.example.util.NetworkMonitor
@@ -189,11 +190,30 @@ private fun WordRushAuthenticatedOrOfflineHost(
     onRequestSignInFromGuest: () -> Unit,
     onSignedOut: () -> Unit
 ) {
+    val activeDuel by viewModel.activeDuelSession.collectAsStateWithLifecycle()
     val activeSession by viewModel.activeSession.collectAsStateWithLifecycle()
+    val soundEnabled by viewModel.soundEnabled.collectAsStateWithLifecycle()
+
+    val duel = activeDuel
     val session = activeSession
-    if (session != null) {
+    if (duel != null) {
+        SplitScreenDuelScreen(
+            duel = duel,
+            soundEnabled = soundEnabled,
+            onToggleSound = viewModel::toggleSound,
+            onSwipeCellChanged = viewModel::onSwipeCellChanged,
+            readDraggedWord = viewModel::readDraggedWord,
+            onSubmitSelection = viewModel::submitDuelSelection,
+            onUseHint = viewModel::useDuelHint,
+            onFinishEarly = viewModel::finishDuelEarly,
+            onExitToHub = viewModel::dismissDuelSession
+        )
+    } else if (session != null) {
         GamePlayScreen(
             session = session,
+            soundEnabled = soundEnabled,
+            onToggleSound = viewModel::toggleSound,
+            onSwipeCellChanged = viewModel::onSwipeCellChanged,
             readDraggedWord = viewModel::readDraggedWord,
             onSubmitSelection = viewModel::submitSelection,
             onUseHint = viewModel::useHint,

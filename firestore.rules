@@ -27,6 +27,10 @@ service cloud.firestore {
       return mode is string && mode in ['TIME_KILLER_45S', 'TIME_KILLER_2M', 'TIME_KILLER_5M', 'DAILY_CHALLENGE'];
     }
 
+    function isValidDuelStatus(status) {
+      return status is string && status in ['PENDING', 'ACTIVE', 'COMPLETED', 'DECLINED', 'CANCELLED'];
+    }
+
     function isValidUserProfile(data) {
       return data.userId is string &&
              data.userId == request.auth.uid &&
@@ -68,6 +72,34 @@ service cloud.firestore {
              data.score is int && data.score >= 0 && data.score <= 1000000 &&
              data.wordsFoundCount is int && data.wordsFoundCount >= 0 && data.wordsFoundCount <= 1000 &&
              (!('challengeDate' in data) || (data.challengeDate is string && data.challengeDate.size() <= 20)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDuelChallenge(data) {
+      return data.challengerId is string && data.challengerId.size() >= 1 && data.challengerId.size() <= 128 &&
+             data.challengerName is string && data.challengerName.size() >= 1 && data.challengerName.size() <= 50 &&
+             data.opponentId is string && data.opponentId.size() >= 1 && data.opponentId.size() <= 128 &&
+             data.opponentName is string && data.opponentName.size() >= 1 && data.opponentName.size() <= 50 &&
+             data.challengerId != data.opponentId &&
+             data.participantUids is list && data.participantUids.size() == 2 &&
+             data.participantUids[0] == data.challengerId &&
+             data.participantUids[1] == data.opponentId &&
+             isValidDuelStatus(data.status) &&
+             data.modeId is string && data.modeId in ['TIME_KILLER_45S', 'TIME_KILLER_2M'] &&
+             data.durationSeconds is int && data.durationSeconds in [45, 120] &&
+             data.boardSeed is int &&
+             data.challengerScore is int && data.challengerScore >= 0 && data.challengerScore <= 1000000 &&
+             data.challengerWords is int && data.challengerWords >= 0 && data.challengerWords <= 1000 &&
+             data.challengerBoards is int && data.challengerBoards >= 0 && data.challengerBoards <= 200 &&
+             data.challengerLastWord is string && data.challengerLastWord.size() <= 30 &&
+             data.challengerDone is bool &&
+             data.opponentScore is int && data.opponentScore >= 0 && data.opponentScore <= 1000000 &&
+             data.opponentWords is int && data.opponentWords >= 0 && data.opponentWords <= 1000 &&
+             data.opponentBoards is int && data.opponentBoards >= 0 && data.opponentBoards <= 200 &&
+             data.opponentLastWord is string && data.opponentLastWord.size() <= 30 &&
+             data.opponentDone is bool &&
+             (!('startedAt' in data) || (data.startedAt is timestamp && data.startedAt <= request.time)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -158,6 +190,87 @@ service cloud.firestore {
                        ]);
 
       allow delete: if isSignedIn() && isValidId(entryId) && existing().userId == request.auth.uid;
+    }
+
+    match /duel_challenges/{challengeId} {
+      // Scoped strictly to the two participants via participantUids array-contains
+      allow get: if isSignedIn() && isValidId(challengeId) && request.auth.uid in existing().participantUids;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(challengeId) &&
+                       incoming().challengerId == request.auth.uid &&
+                       incoming().status == 'PENDING' &&
+                       incoming().challengerScore == 0 &&
+                       incoming().challengerWords == 0 &&
+                       incoming().challengerBoards == 0 &&
+                       incoming().challengerLastWord == '' &&
+                       incoming().challengerDone == false &&
+                       incoming().opponentScore == 0 &&
+                       incoming().opponentWords == 0 &&
+                       incoming().opponentBoards == 0 &&
+                       incoming().opponentLastWord == '' &&
+                       incoming().opponentDone == false &&
+                       incoming().keys().hasAll([
+                         'challengerId', 'challengerName', 'opponentId', 'opponentName',
+                         'participantUids', 'status', 'modeId', 'durationSeconds', 'boardSeed',
+                         'challengerScore', 'challengerWords', 'challengerBoards', 'challengerLastWord', 'challengerDone',
+                         'opponentScore', 'opponentWords', 'opponentBoards', 'opponentLastWord', 'opponentDone',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'challengerId', 'challengerName', 'opponentId', 'opponentName',
+                         'participantUids', 'status', 'modeId', 'durationSeconds', 'boardSeed',
+                         'challengerScore', 'challengerWords', 'challengerBoards', 'challengerLastWord', 'challengerDone',
+                         'opponentScore', 'opponentWords', 'opponentBoards', 'opponentLastWord', 'opponentDone',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidDuelChallenge(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(challengeId) &&
+                       request.auth.uid in existing().participantUids &&
+                       isValidDuelChallenge(incoming()) &&
+                       incoming().challengerId == existing().challengerId &&
+                       incoming().challengerName == existing().challengerName &&
+                       incoming().opponentId == existing().opponentId &&
+                       incoming().opponentName == existing().opponentName &&
+                       incoming().participantUids == existing().participantUids &&
+                       incoming().modeId == existing().modeId &&
+                       incoming().durationSeconds == existing().durationSeconds &&
+                       incoming().boardSeed == existing().boardSeed &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (
+                           request.auth.uid == existing().challengerId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'challengerScore', 'challengerWords', 'challengerBoards',
+                             'challengerLastWord', 'challengerDone', 'updatedAt'
+                           ]) &&
+                           (
+                             (existing().status == 'PENDING' && incoming().status in ['CANCELLED']) ||
+                             (existing().status == 'ACTIVE' && incoming().status in ['ACTIVE', 'COMPLETED']) ||
+                             (existing().status == 'COMPLETED' && incoming().status == 'COMPLETED')
+                           )
+                         ) ||
+                         (
+                           request.auth.uid == existing().opponentId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'startedAt', 'opponentScore', 'opponentWords', 'opponentBoards',
+                             'opponentLastWord', 'opponentDone', 'updatedAt'
+                           ]) &&
+                           (
+                             (existing().status == 'PENDING' && incoming().status in ['ACTIVE', 'DECLINED']) ||
+                             (existing().status == 'ACTIVE' && incoming().status in ['ACTIVE', 'COMPLETED']) ||
+                             (existing().status == 'COMPLETED' && incoming().status == 'COMPLETED')
+                           )
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(challengeId) &&
+                       request.auth.uid == existing().challengerId &&
+                       existing().status != 'ACTIVE';
     }
   }
 }

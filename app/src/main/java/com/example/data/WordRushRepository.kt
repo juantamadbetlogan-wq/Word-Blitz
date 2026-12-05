@@ -2,6 +2,8 @@ package com.example.data
 
 import android.content.Context
 import com.example.R
+import com.example.model.DuelChallenge
+import com.example.model.DuelStatus
 import com.example.model.GameMode
 import com.example.model.GameRun
 import com.example.model.LeaderboardEntry
@@ -320,6 +322,196 @@ class WordRushRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, currentPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeDuelChallenges(userId: String): Flow<List<DuelChallenge>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch" }
+        val path = "duel_challenges"
+        emitAll(
+            db.collection("duel_challenges")
+                .whereArrayContains("participantUids", uid)
+                .limit(25)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        DuelChallenge::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt?.toDate()?.time ?: it.createdAt?.toDate()?.time ?: 0L }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun createDuelChallenge(
+        challengerId: String,
+        challengerName: String,
+        opponentId: String,
+        opponentName: String,
+        mode: GameMode,
+        boardSeed: Long
+    ): Result<String> {
+        var docPath = "duel_challenges"
+        return try {
+            val uid = requireUserId()
+            check(uid == challengerId) { "Signed-in user mismatch" }
+            require(opponentId.isNotBlank() && opponentId != uid) { "Invalid opponent" }
+            val duelMode = if (mode == GameMode.TIME_KILLER_2M) GameMode.TIME_KILLER_2M else GameMode.TIME_KILLER_45S
+            val duelId = sanitizeDocId("duel_${System.currentTimeMillis()}_${uid.take(8)}")
+            val duelRef = db.collection("duel_challenges").document(duelId)
+            docPath = duelRef.path
+            val payload = mapOf(
+                "challengerId" to uid,
+                "challengerName" to sanitizeDisplayName(challengerName),
+                "opponentId" to opponentId.take(128),
+                "opponentName" to sanitizeDisplayName(opponentName),
+                "participantUids" to listOf(uid, opponentId.take(128)),
+                "status" to DuelStatus.PENDING.name,
+                "modeId" to duelMode.id,
+                "durationSeconds" to duelMode.durationSeconds.toLong(),
+                "boardSeed" to boardSeed,
+                "challengerScore" to 0L,
+                "challengerWords" to 0L,
+                "challengerBoards" to 0L,
+                "challengerLastWord" to "",
+                "challengerDone" to false,
+                "opponentScore" to 0L,
+                "opponentWords" to 0L,
+                "opponentBoards" to 0L,
+                "opponentLastWord" to "",
+                "opponentDone" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            duelRef.set(payload).await()
+            Result.success(duelId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun acceptDuelChallenge(challengeId: String): Result<Unit> {
+        val safeId = sanitizeDocId(challengeId)
+        val duelRef = db.collection("duel_challenges").document(safeId)
+        return try {
+            requireUserId()
+            duelRef.update(
+                mapOf(
+                    "status" to DuelStatus.ACTIVE.name,
+                    "startedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, duelRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun declineDuelChallenge(challengeId: String): Result<Unit> {
+        val safeId = sanitizeDocId(challengeId)
+        val duelRef = db.collection("duel_challenges").document(safeId)
+        return try {
+            requireUserId()
+            duelRef.update(
+                mapOf(
+                    "status" to DuelStatus.DECLINED.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, duelRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun cancelDuelChallenge(challengeId: String): Result<Unit> {
+        val safeId = sanitizeDocId(challengeId)
+        val duelRef = db.collection("duel_challenges").document(safeId)
+        return try {
+            requireUserId()
+            duelRef.update(
+                mapOf(
+                    "status" to DuelStatus.CANCELLED.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, duelRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateDuelProgress(
+        challengeId: String,
+        isChallenger: Boolean,
+        score: Int,
+        wordsFound: Int,
+        boardsCleared: Int,
+        lastWord: String,
+        done: Boolean,
+        markCompleted: Boolean
+    ): Result<Unit> {
+        val safeId = sanitizeDocId(challengeId)
+        val duelRef = db.collection("duel_challenges").document(safeId)
+        return try {
+            requireUserId()
+            val boundedScore = score.coerceIn(0, 1_000_000).toLong()
+            val boundedWords = wordsFound.coerceIn(0, 1000).toLong()
+            val boundedBoards = boardsCleared.coerceIn(0, 200).toLong()
+            val safeLastWord = lastWord.take(30)
+            val updates = if (isChallenger) {
+                mutableMapOf<String, Any>(
+                    "challengerScore" to boundedScore,
+                    "challengerWords" to boundedWords,
+                    "challengerBoards" to boundedBoards,
+                    "challengerLastWord" to safeLastWord,
+                    "challengerDone" to done,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            } else {
+                mutableMapOf<String, Any>(
+                    "opponentScore" to boundedScore,
+                    "opponentWords" to boundedWords,
+                    "opponentBoards" to boundedBoards,
+                    "opponentLastWord" to safeLastWord,
+                    "opponentDone" to done,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            }
+            if (markCompleted) {
+                updates["status"] = DuelStatus.COMPLETED.name
+            }
+            duelRef.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, duelRef.path)
             Result.failure(e)
         }
     }

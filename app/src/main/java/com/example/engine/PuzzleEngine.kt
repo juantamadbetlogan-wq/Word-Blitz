@@ -1,6 +1,7 @@
 package com.example.engine
 
 import android.content.Context
+import com.example.model.GameMode
 import com.example.model.GridCell
 import com.example.model.PlacedWord
 import com.example.model.WordSearchBoard
@@ -49,6 +50,28 @@ class PuzzleEngine(context: Context) {
             targetWordCount = 8,
             rng = rng,
             challengeDate = dateString
+        )
+    }
+
+    fun generateDuelBoard(
+        mode: GameMode,
+        boardSeed: Long,
+        boardIndex: Int
+    ): WordSearchBoard {
+        val gridSize = if (mode == GameMode.TIME_KILLER_45S) 8 else 9
+        val wordCount = if (mode == GameMode.TIME_KILLER_45S) 6 else 8
+        val combinedSeed = boardSeed * 6364136223846793005L + boardIndex.toLong() * 1442695040888963407L + 97L
+        val rng = Random(combinedSeed)
+        val themeIndex = ((abs(boardSeed % THEMED_POOLS.size).toInt() + boardIndex) % THEMED_POOLS.size)
+        val theme = THEMED_POOLS[themeIndex]
+        return buildWordSearchGrid(
+            themeName = theme.first,
+            candidateWords = theme.second,
+            rows = gridSize,
+            cols = gridSize,
+            targetWordCount = wordCount,
+            rng = rng,
+            challengeDate = null
         )
     }
 

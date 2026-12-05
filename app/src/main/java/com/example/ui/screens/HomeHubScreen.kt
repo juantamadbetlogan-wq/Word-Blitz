@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -29,6 +30,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -41,11 +44,13 @@ import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -61,10 +66,12 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -86,6 +93,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.auth.GoogleSignInButton
 import com.example.auth.signOutUser
+import com.example.model.DuelChallenge
+import com.example.model.DuelStatus
 import com.example.model.GameMode
 import com.example.model.LeaderboardEntry
 import com.example.model.LocalPlayerStats
@@ -113,7 +122,17 @@ fun HomeHubScreen(
     val leaderboardState by viewModel.leaderboardState.collectAsStateWithLifecycle()
     val selectedTimeKillerMode by viewModel.selectedTimeKillerMode.collectAsStateWithLifecycle()
     val selectedLeaderboardMode by viewModel.selectedLeaderboardMode.collectAsStateWithLifecycle()
+    val duelChallenges by viewModel.duelChallenges.collectAsStateWithLifecycle()
+    val soundEnabled by viewModel.soundEnabled.collectAsStateWithLifecycle()
     val syncMessage by viewModel.syncMessage.collectAsStateWithLifecycle()
+
+    val uid = viewModel.currentUserId
+    val incomingChallenge = if (isSignedIn && !uid.isNullOrBlank()) {
+        duelChallenges.firstOrNull { it.opponentId == uid && it.parsedStatus == DuelStatus.PENDING }
+    } else null
+    val outgoingChallenge = if (isSignedIn && !uid.isNullOrBlank()) {
+        duelChallenges.firstOrNull { it.challengerId == uid && it.parsedStatus == DuelStatus.PENDING }
+    } else null
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(syncMessage) {
@@ -135,7 +154,7 @@ fun HomeHubScreen(
 
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
-            contentWindowInsets = WindowInsets.navigationBars,
+            contentWindowInsets = WindowInsets.safeDrawing,
             bottomBar = {
                 if (!useRail) {
                     NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
@@ -185,38 +204,161 @@ fun HomeHubScreen(
                         .widthIn(max = 680.dp)
                         .align(Alignment.TopCenter)
 
-                    when (selectedTab) {
-                        0 -> PlayHubTab(
-                            viewModel = viewModel,
-                            isOnline = isOnline,
-                            isSignedIn = isSignedIn,
-                            localStats = localStats,
-                            cloudProfile = cloudProfile,
-                            selectedMode = selectedTimeKillerMode,
-                            modifier = contentModifier
-                        )
-                        1 -> LeaderboardTab(
-                            viewModel = viewModel,
-                            isOnline = isOnline,
-                            isSignedIn = isSignedIn,
-                            selectedMode = selectedLeaderboardMode,
-                            leaderboardState = leaderboardState,
-                            localStats = localStats,
-                            onRequestSignInFromGuest = onRequestSignInFromGuest,
-                            modifier = contentModifier
-                        )
-                        else -> ProfileTab(
-                            viewModel = viewModel,
-                            isOnline = isOnline,
-                            isSignedIn = isSignedIn,
-                            localStats = localStats,
-                            cloudProfile = cloudProfile,
-                            onRequestSignInFromGuest = onRequestSignInFromGuest,
-                            onSignedOut = onSignedOut,
-                            modifier = contentModifier
-                        )
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (incomingChallenge != null) {
+                            IncomingDuelInviteBanner(
+                                challenge = incomingChallenge,
+                                onAccept = { viewModel.acceptChallenge(incomingChallenge) },
+                                onDecline = { viewModel.declineChallenge(incomingChallenge) }
+                            )
+                        } else if (outgoingChallenge != null) {
+                            OutgoingDuelWaitingBanner(
+                                challenge = outgoingChallenge,
+                                onCancel = { viewModel.cancelChallenge(outgoingChallenge) }
+                            )
+                        }
+
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            when (selectedTab) {
+                                0 -> PlayHubTab(
+                                    viewModel = viewModel,
+                                    isOnline = isOnline,
+                                    isSignedIn = isSignedIn,
+                                    soundEnabled = soundEnabled,
+                                    localStats = localStats,
+                                    cloudProfile = cloudProfile,
+                                    selectedMode = selectedTimeKillerMode,
+                                    modifier = contentModifier
+                                )
+                                1 -> LeaderboardTab(
+                                    viewModel = viewModel,
+                                    isOnline = isOnline,
+                                    isSignedIn = isSignedIn,
+                                    selectedMode = selectedLeaderboardMode,
+                                    leaderboardState = leaderboardState,
+                                    localStats = localStats,
+                                    onRequestSignInFromGuest = onRequestSignInFromGuest,
+                                    modifier = contentModifier
+                                )
+                                else -> ProfileTab(
+                                    viewModel = viewModel,
+                                    isOnline = isOnline,
+                                    isSignedIn = isSignedIn,
+                                    localStats = localStats,
+                                    cloudProfile = cloudProfile,
+                                    onRequestSignInFromGuest = onRequestSignInFromGuest,
+                                    onSignedOut = onSignedOut,
+                                    modifier = contentModifier
+                                )
+                            }
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IncomingDuelInviteBanner(
+    challenge: DuelChallenge,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit
+) {
+    Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = CobaltSecondary),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .testTag("incoming_duel_banner")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.Bolt,
+                    contentDescription = null,
+                    tint = AmberGold,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "${challenge.challengerName} challenged you!",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Live 1v1 Split-Screen Duel • ${challenge.parsedMode.shortLabel}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White.copy(alpha = 0.9f)
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = onAccept,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = EmeraldTertiary,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.weight(1f).testTag("accept_duel_button")
+                ) {
+                    Text("Accept Duel", fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = onDecline,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.7f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    modifier = Modifier.weight(1f).testTag("decline_duel_button")
+                ) {
+                    Text("Decline")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OutgoingDuelWaitingBanner(
+    challenge: DuelChallenge,
+    onCancel: () -> Unit
+) {
+    Surface(
+        color = AmberGold.copy(alpha = 0.16f),
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, AmberGold),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .testTag("outgoing_duel_banner")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = CoralPrimary
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Waiting for ${challenge.opponentName}...",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "${challenge.parsedMode.shortLabel} Split-Screen Duel",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            TextButton(onClick = onCancel) {
+                Text("Cancel", color = CoralPrimary)
             }
         }
     }
@@ -227,6 +369,7 @@ private fun PlayHubTab(
     viewModel: WordRushViewModel,
     isOnline: Boolean,
     isSignedIn: Boolean,
+    soundEnabled: Boolean,
     localStats: LocalPlayerStats,
     cloudProfile: UiState<UserProfile?>,
     selectedMode: GameMode,
@@ -282,15 +425,27 @@ private fun PlayHubTab(
                 }
             }
 
-            IconButton(
-                onClick = { viewModel.replayWelcomeTutorial() },
-                modifier = Modifier.testTag("open_tutorial_button")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
-                    contentDescription = "How to Play",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = { viewModel.toggleSound() },
+                    modifier = Modifier.testTag("home_sound_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (soundEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                        contentDescription = if (soundEnabled) "Mute sound effects" else "Enable sound effects",
+                        tint = if (soundEnabled) CobaltSecondary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = { viewModel.replayWelcomeTutorial() },
+                    modifier = Modifier.testTag("open_tutorial_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                        contentDescription = "How to Play",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
@@ -762,6 +917,8 @@ private fun LeaderboardTab(
                         }
                     }
                 } else {
+                    var challengeTarget by remember { mutableStateOf<LeaderboardEntry?>(null) }
+
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(bottom = 16.dp),
@@ -772,9 +929,52 @@ private fun LeaderboardTab(
                             LeaderboardRow(
                                 rank = index + 1,
                                 entry = entry,
-                                isCurrentUser = isMe
+                                isCurrentUser = isMe,
+                                canChallenge = isOnline && !isMe,
+                                onChallengeClick = { challengeTarget = entry }
                             )
                         }
+                    }
+
+                    val target = challengeTarget
+                    if (target != null) {
+                        AlertDialog(
+                            onDismissRequest = { challengeTarget = null },
+                            title = { Text("Challenge ${target.displayName}") },
+                            text = {
+                                Text(
+                                    "Pick a duration for a real-time Split-Screen Duel. You'll both race on the exact same Word Search grids!",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            },
+                            confirmButton = {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            viewModel.sendChallenge(target, GameMode.TIME_KILLER_45S)
+                                            challengeTarget = null
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary)
+                                    ) {
+                                        Text("45s Blitz")
+                                    }
+                                    Button(
+                                        onClick = {
+                                            viewModel.sendChallenge(target, GameMode.TIME_KILLER_2M)
+                                            challengeTarget = null
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = CobaltSecondary)
+                                    ) {
+                                        Text("2 Min")
+                                    }
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { challengeTarget = null }) {
+                                    Text("Cancel")
+                                }
+                            }
+                        )
                     }
                 }
             }
@@ -786,7 +986,9 @@ private fun LeaderboardTab(
 private fun LeaderboardRow(
     rank: Int,
     entry: LeaderboardEntry,
-    isCurrentUser: Boolean
+    isCurrentUser: Boolean,
+    canChallenge: Boolean,
+    onChallengeClick: () -> Unit
 ) {
     val rankColor = when (rank) {
         1 -> AmberGold
@@ -802,12 +1004,12 @@ private fun LeaderboardRow(
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(34.dp)
                     .clip(CircleShape)
                     .background(rankColor),
                 contentAlignment = Alignment.Center
@@ -816,11 +1018,11 @@ private fun LeaderboardRow(
                     text = "#$rank",
                     fontFamily = JetBrainsMonoFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     color = if (rank <= 3) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = if (isCurrentUser) "${entry.displayName} (You)" else entry.displayName,
@@ -830,18 +1032,38 @@ private fun LeaderboardRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${entry.wordsFoundCount} words found",
+                    text = "${entry.wordsFoundCount} words • ${entry.score} pts",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Text(
-                text = "${entry.score} pts",
-                fontFamily = JetBrainsMonoFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp,
-                color = CoralPrimary
-            )
+            if (!isCurrentUser) {
+                Spacer(modifier = Modifier.width(8.dp))
+                FilledTonalButton(
+                    onClick = onChallengeClick,
+                    enabled = canChallenge,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.height(36.dp).testTag("challenge_button_${entry.userId}"),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = null,
+                        tint = CoralPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text("Duel", style = MaterialTheme.typography.labelLarge)
+                }
+            } else {
+                Text(
+                    text = "${entry.score} pts",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = CoralPrimary
+                )
+            }
         }
     }
 }
