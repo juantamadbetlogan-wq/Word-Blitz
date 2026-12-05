@@ -3,19 +3,20 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,13 +31,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,39 +50,59 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.GameMode
+import com.example.model.GridCell
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BerryPink
 import com.example.ui.theme.CobaltSecondary
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.EmeraldTertiary
+import com.example.ui.theme.FredokaFontFamily
 import com.example.ui.theme.IndigoViolet
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.SkyCyan
 import com.example.viewmodel.GameSessionState
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
-@OptIn(ExperimentalLayoutApi::class)
+private val WordPillPalette = listOf(
+    Color(0xFFEF4444), // Red
+    Color(0xFF2563EB), // Cobalt Blue
+    Color(0xFF22C55E), // Green
+    Color(0xFFF59E0B), // Amber Gold
+    Color(0xFF06B6D4), // Cyan
+    Color(0xFFEC4899), // Pink
+    Color(0xFF8B5CF6), // Violet
+    Color(0xFFF97316)  // Orange
+)
+
 @Composable
 fun GamePlayScreen(
     session: GameSessionState,
-    onTapRackTile: (Int) -> Unit,
-    onTapSlot: (Int) -> Unit,
-    onClear: () -> Unit,
-    onShuffle: () -> Unit,
-    onSubmit: () -> Unit,
+    readDraggedWord: (GridCell, GridCell) -> String,
+    onSubmitSelection: (GridCell, GridCell) -> Unit,
+    onUseHint: () -> Unit,
     onFinishEarly: () -> Unit,
     onPlayAgain: (GameMode) -> Unit,
     onExitToHub: () -> Unit
@@ -113,13 +133,11 @@ fun GamePlayScreen(
                     .align(Alignment.Center)
             )
         } else {
-            ActiveGameContent(
+            ActiveWordSearchContent(
                 session = session,
-                onTapRackTile = onTapRackTile,
-                onTapSlot = onTapSlot,
-                onClear = onClear,
-                onShuffle = onShuffle,
-                onSubmit = onSubmit,
+                readDraggedWord = readDraggedWord,
+                onSubmitSelection = onSubmitSelection,
+                onUseHint = onUseHint,
                 onFinishEarly = onFinishEarly,
                 modifier = Modifier
                     .fillMaxSize()
@@ -132,13 +150,11 @@ fun GamePlayScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ActiveGameContent(
+private fun ActiveWordSearchContent(
     session: GameSessionState,
-    onTapRackTile: (Int) -> Unit,
-    onTapSlot: (Int) -> Unit,
-    onClear: () -> Unit,
-    onShuffle: () -> Unit,
-    onSubmit: () -> Unit,
+    readDraggedWord: (GridCell, GridCell) -> String,
+    onSubmitSelection: (GridCell, GridCell) -> Unit,
+    onUseHint: () -> Unit,
     onFinishEarly: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -151,12 +167,20 @@ private fun ActiveGameContent(
     val seconds = session.remainingSeconds % 60
     val timeText = String.format("%d:%02d", minutes, seconds)
 
+    var dragStart by remember(session.board.boardId) { mutableStateOf<GridCell?>(null) }
+    var dragEnd by remember(session.board.boardId) { mutableStateOf<GridCell?>(null) }
+
+    val activePreviewWord = if (dragStart != null && dragEnd != null) {
+        readDraggedWord(dragStart!!, dragEnd!!)
+    } else ""
+
     Column(
         modifier = modifier
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Top HUD row
+        // Top HUD bar
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -217,16 +241,16 @@ private fun ActiveGameContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
-        // Mode label + combo streak
+        // Theme + Progress + Combo row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = session.mode.title,
+                text = "${session.board.themeName} • ${session.mode.shortLabel}",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -238,18 +262,18 @@ private fun ActiveGameContent(
                         shape = RoundedCornerShape(50)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.LocalFireDepartment,
                                 contentDescription = null,
                                 tint = AmberGold,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(13.dp)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
                             Text(
-                                text = "${session.comboStreak}x Streak",
+                                text = "${session.comboStreak}x",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -258,7 +282,7 @@ private fun ActiveGameContent(
                     Spacer(modifier = Modifier.width(8.dp))
                 }
                 Text(
-                    text = "${session.foundWords.size}/${session.board.validWords.size} words",
+                    text = "${session.foundWords.size}/${session.board.placedWords.size} words",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.secondary
                 )
@@ -269,75 +293,322 @@ private fun ActiveGameContent(
 
         LinearProgressIndicator(
             progress = {
-                if (session.board.validWords.isEmpty()) 0f
-                else session.foundWords.size.toFloat() / session.board.validWords.size.toFloat()
+                if (session.board.placedWords.isEmpty()) 0f
+                else session.foundWords.size.toFloat() / session.board.placedWords.size.toFloat()
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .height(8.dp)
+                .height(7.dp)
                 .clip(RoundedCornerShape(4.dp)),
             color = EmeraldTertiary,
             trackColor = MaterialTheme.colorScheme.surfaceVariant
         )
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
-        // Discovered Words Pill Cloud (scrollable area taking remaining vertical space)
+        // Live selection word preview or feedback pill
+        Box(
+            modifier = Modifier.height(34.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (activePreviewWord.isNotEmpty()) {
+                Surface(
+                    color = CobaltSecondary,
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(
+                        text = activePreviewWord.toCharArray().joinToString(" "),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 5.dp)
+                    )
+                }
+            } else if (!session.feedbackText.isNullOrBlank()) {
+                Surface(
+                    color = if (session.isFeedbackPositive) {
+                        EmeraldTertiary.copy(alpha = 0.16f)
+                    } else {
+                        MaterialTheme.colorScheme.errorContainer
+                    },
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(
+                        text = session.feedbackText,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (session.isFeedbackPositive) {
+                            EmeraldTertiary
+                        } else {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        },
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+                    )
+                }
+            } else {
+                Text(
+                    text = "Swipe across letters to find hidden words",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Classic Word Search Grid Card (crisp white paper background with colorful pill capsules!)
         Card(
             shape = MaterialTheme.shapes.large,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+            border = BorderStroke(1.5.dp, Color(0xFFE2E8F0)),
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
+                .aspectRatio(1f)
+                .testTag("word_search_grid")
         ) {
-            Column(
+            WordSearchGridCanvas(
+                session = session,
+                dragStart = dragStart,
+                dragEnd = dragEnd,
+                onDragUpdated = { start, end ->
+                    dragStart = start
+                    dragEnd = end
+                },
+                onDragFinished = { start, end ->
+                    if (start != null && end != null) {
+                        onSubmitSelection(start, end)
+                    }
+                    dragStart = null
+                    dragEnd = null
+                }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Word Bank Header + Hint Button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Words to Find",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            FilledTonalButton(
+                onClick = onUseHint,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(14.dp)
+                    .height(40.dp)
+                    .testTag("hint_button"),
+                shape = RoundedCornerShape(50)
             ) {
-                if (session.foundWords.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 28.dp),
-                        contentAlignment = Alignment.Center
+                Icon(
+                    imageVector = Icons.Rounded.Lightbulb,
+                    contentDescription = null,
+                    tint = AmberGold,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Hint", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Target Word Bank Chips (matching colorful capsules when found!)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            session.board.placedWords.forEach { placed ->
+                val isFound = placed.word in session.foundWordNames
+                val pillColor = WordPillPalette[placed.colorIndex % WordPillPalette.size]
+                Surface(
+                    color = if (isFound) pillColor else MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(50),
+                    border = if (isFound) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    tonalElevation = if (isFound) 0.dp else 1.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (isFound) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
                         Text(
-                            text = "Tap letters below to spell words!\n3+ letters count — find all ${session.board.validWords.size}.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
+                            text = placed.word,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            textDecoration = if (isFound) TextDecoration.LineThrough else TextDecoration.None,
+                            color = if (isFound) Color.White else MaterialTheme.colorScheme.onSurface
                         )
                     }
-                } else {
-                    val pillColors = listOf(
-                        CoralPrimary,
-                        CobaltSecondary,
-                        EmeraldTertiary,
-                        AmberGold,
-                        SkyCyan,
-                        BerryPink,
-                        IndigoViolet
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun WordSearchGridCanvas(
+    session: GameSessionState,
+    dragStart: GridCell?,
+    dragEnd: GridCell?,
+    onDragUpdated: (GridCell?, GridCell?) -> Unit,
+    onDragFinished: (GridCell?, GridCell?) -> Unit
+) {
+    val board = session.board
+    val rows = board.rows
+    val cols = board.cols
+
+    val foundCells = remember(session.foundWords) {
+        session.foundWords.flatMap { it.cells() }.toSet()
+    }
+
+    val activeCells = remember(dragStart, dragEnd) {
+        if (dragStart != null && dragEnd != null) {
+            extractLine(dragStart, dragEnd).toSet()
+        } else {
+            emptySet()
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(8.dp)
+    ) {
+        val density = LocalDensity.current
+        val widthPx = with(density) { maxWidth.toPx() }
+        val heightPx = with(density) { maxHeight.toPx() }
+        val cellW = widthPx / cols
+        val cellH = heightPx / rows
+
+        var currentStart: GridCell? = null
+        var currentEnd: GridCell? = null
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(board.boardId, rows, cols, cellW, cellH) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val startCol = (down.position.x / cellW).toInt().coerceIn(0, cols - 1)
+                        val startRow = (down.position.y / cellH).toInt().coerceIn(0, rows - 1)
+                        val startCell = GridCell(startRow, startCol)
+                        currentStart = startCell
+                        currentEnd = startCell
+                        onDragUpdated(startCell, startCell)
+                        down.consume()
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull() ?: break
+                            if (event.type == PointerEventType.Release || !change.pressed) {
+                                onDragFinished(currentStart, currentEnd)
+                                currentStart = null
+                                currentEnd = null
+                                break
+                            }
+                            if (event.type == PointerEventType.Move) {
+                                val snapped = snapToEightDirections(
+                                    start = startCell,
+                                    pointerX = change.position.x,
+                                    pointerY = change.position.y,
+                                    cellW = cellW,
+                                    cellH = cellH,
+                                    rows = rows,
+                                    cols = cols
+                                )
+                                if (snapped != currentEnd) {
+                                    currentEnd = snapped
+                                    onDragUpdated(startCell, snapped)
+                                }
+                                change.consume()
+                            }
+                        }
+                    }
+                }
+        ) {
+            // Layer 1: Colorful pill capsules behind letters
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cW = size.width / cols
+                val cH = size.height / rows
+                val pillThickness = minOf(cW, cH) * 0.78f
+
+                fun cellCenter(row: Int, col: Int): Offset {
+                    return Offset((col + 0.5f) * cW, (row + 0.5f) * cH)
+                }
+
+                // Subtle hint highlight if user tapped Hint
+                session.hintedCell?.let { hint ->
+                    drawCircle(
+                        color = AmberGold.copy(alpha = 0.38f),
+                        radius = minOf(cW, cH) * 0.44f,
+                        center = cellCenter(hint.row, hint.col)
                     )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        session.foundWords.forEachIndexed { idx, word ->
-                            val pillColor = pillColors[idx % pillColors.size]
-                            Surface(
-                                color = pillColor,
-                                shape = RoundedCornerShape(50),
-                                shadowElevation = 1.dp
+                }
+
+                // Found word solid rounded capsules (just like the screenshot!)
+                session.foundWords.forEach { placed ->
+                    val pillColor = WordPillPalette[placed.colorIndex % WordPillPalette.size]
+                    drawLine(
+                        color = pillColor,
+                        start = cellCenter(placed.startRow, placed.startCol),
+                        end = cellCenter(placed.endRow, placed.endCol),
+                        strokeWidth = pillThickness,
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                // Active drag capsule
+                if (dragStart != null && dragEnd != null) {
+                    drawLine(
+                        color = CobaltSecondary.copy(alpha = 0.40f),
+                        start = cellCenter(dragStart.row, dragStart.col),
+                        end = cellCenter(dragEnd.row, dragEnd.col),
+                        strokeWidth = pillThickness,
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+
+            // Layer 2: Crisp centered uppercase letters
+            val letterFontSize = when {
+                cols <= 8 -> 20.sp
+                cols == 9 -> 18.sp
+                else -> 16.sp
+            }
+            Column(modifier = Modifier.fillMaxSize()) {
+                for (r in 0 until rows) {
+                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        for (c in 0 until cols) {
+                            val cell = GridCell(r, c)
+                            val isHighlighted = cell in foundCells || cell in activeCells
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxSize(),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = word,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = Color.White,
+                                    text = board.grid[r][c].toString(),
+                                    fontFamily = FredokaFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                    fontSize = letterFontSize,
+                                    color = if (isHighlighted) Color.White else Color(0xFF131B2E)
                                 )
                             }
                         }
@@ -345,181 +616,67 @@ private fun ActiveGameContent(
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Feedback Banner
-        AnimatedVisibility(visible = !session.feedbackText.isNullOrBlank()) {
-            Surface(
-                color = if (session.isFeedbackPositive) {
-                    EmeraldTertiary.copy(alpha = 0.16f)
-                } else {
-                    MaterialTheme.colorScheme.errorContainer
-                },
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.padding(bottom = 8.dp)
-            ) {
-                Text(
-                    text = session.feedbackText ?: "",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (session.isFeedbackPositive) {
-                        EmeraldTertiary
-                    } else {
-                        MaterialTheme.colorScheme.onErrorContainer
-                    },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                )
-            }
-        }
-
-        // Typed Word Slots
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(58.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val slotCount = session.rackLetters.size
-            for (slotIdx in 0 until slotCount) {
-                val rackIdx = session.selectedRackIndices.getOrNull(slotIdx)
-                val letter = rackIdx?.let { session.rackLetters.getOrNull(it) }
-                Surface(
-                    color = if (letter != null) CobaltSecondary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                    shape = RoundedCornerShape(12.dp),
-                    border = if (letter == null) BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline) else null,
-                    shadowElevation = if (letter != null) 3.dp else 0.dp,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(enabled = letter != null) { onTapSlot(slotIdx) }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (letter != null) {
-                            Text(
-                                text = letter.toString(),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // 7-Letter Scrambled Rack Tiles
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            session.rackLetters.forEachIndexed { index, ch ->
-                val isUsed = index in session.selectedRackIndices
-                val scale by animateFloatAsState(
-                    targetValue = if (isUsed) 0.90f else 1f,
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    label = "tileScale"
-                )
-                Surface(
-                    color = if (isUsed) {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(
-                        width = 2.dp,
-                        color = if (isUsed) MaterialTheme.colorScheme.outline.copy(alpha = 0.4f) else AmberGold
-                    ),
-                    shadowElevation = if (isUsed) 0.dp else 4.dp,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(56.dp)
-                        .scale(scale)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onTapRackTile(index) }
-                        .testTag("rack_tile_$index")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = ch.toString(),
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isUsed) {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            }
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // Control Action Bar: Clear, Shuffle, Submit
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            FilledTonalButton(
-                onClick = onClear,
-                enabled = session.selectedRackIndices.isNotEmpty(),
-                modifier = Modifier
-                    .height(54.dp)
-                    .testTag("clear_word_button"),
-                shape = MaterialTheme.shapes.medium
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Backspace,
-                    contentDescription = "Clear word"
-                )
-            }
-
-            FilledTonalButton(
-                onClick = onShuffle,
-                modifier = Modifier
-                    .height(54.dp)
-                    .testTag("shuffle_rack_button"),
-                shape = MaterialTheme.shapes.medium
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Shuffle,
-                    contentDescription = "Shuffle letters"
-                )
-            }
-
-            Button(
-                onClick = onSubmit,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(54.dp)
-                    .testTag("submit_word_button"),
-                shape = MaterialTheme.shapes.medium,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = CoralPrimary,
-                    contentColor = Color.White
-                )
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = null
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Submit Word",
-                    style = MaterialTheme.typography.titleMedium
-                )
-            }
-        }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+private fun snapToEightDirections(
+    start: GridCell,
+    pointerX: Float,
+    pointerY: Float,
+    cellW: Float,
+    cellH: Float,
+    rows: Int,
+    cols: Int
+): GridCell {
+    val startCenterX = (start.col + 0.5f) * cellW
+    val startCenterY = (start.row + 0.5f) * cellH
+    val dx = pointerX - startCenterX
+    val dy = pointerY - startCenterY
+    val dist = hypot(dx, dy)
+
+    if (dist < minOf(cellW, cellH) * 0.35f) {
+        return start
+    }
+
+    val angleDeg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble()))
+    // Snap angle to nearest 45 degrees (8 directions)
+    val sector = ((angleDeg / 45.0).roundToInt() + 8) % 8
+    val (dr, dc) = when (sector) {
+        0 -> 0 to 1     // Right
+        1 -> 1 to 1     // Down-Right
+        2 -> 1 to 0     // Down
+        3 -> 1 to -1    // Down-Left
+        4 -> 0 to -1    // Left
+        5 -> -1 to -1   // Up-Left
+        6 -> -1 to 0    // Up
+        else -> -1 to 1 // Up-Right
+    }
+
+    val unitStep = if (dr != 0 && dc != 0) hypot(cellW, cellH) else if (dr != 0) cellH else cellW
+    val rawSteps = (dist / unitStep).roundToInt().coerceAtLeast(1)
+
+    var maxValidSteps = 0
+    for (s in 1..rawSteps) {
+        val nr = start.row + dr * s
+        val nc = start.col + dc * s
+        if (nr in 0 until rows && nc in 0 until cols) {
+            maxValidSteps = s
+        } else {
+            break
+        }
+    }
+    return GridCell(start.row + dr * maxValidSteps, start.col + dc * maxValidSteps)
+}
+
+private fun extractLine(start: GridCell, end: GridCell): List<GridCell> {
+    val dr = end.row.compareTo(start.row)
+    val dc = end.col.compareTo(start.col)
+    val steps = maxOf(kotlin.math.abs(end.row - start.row), kotlin.math.abs(end.col - start.col))
+    return (0..steps).map { step ->
+        GridCell(start.row + dr * step, start.col + dc * step)
+    }
+}
+
 @Composable
 private fun RoundSummaryContent(
     session: GameSessionState,
@@ -527,8 +684,6 @@ private fun RoundSummaryContent(
     onBackToHub: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val missedWords = session.board.validWords.filterNot { it in session.foundWords }
-
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
@@ -571,13 +726,13 @@ private fun RoundSummaryContent(
         }
 
         Text(
-            text = "Time's Up!",
+            text = if (session.timeBonusAwarded > 0) "Challenge Cleared!" else "Time's Up!",
             style = MaterialTheme.typography.displayMedium,
             color = MaterialTheme.colorScheme.onBackground
         )
 
         Text(
-            text = "${session.mode.title} • Rack: ${session.board.rackString}",
+            text = "${session.mode.title} • Theme: ${session.board.themeName}",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -603,12 +758,12 @@ private fun RoundSummaryContent(
                 )
                 SummaryStat(
                     label = "Words Found",
-                    value = "${session.foundWords.size}/${session.board.validWords.size}",
+                    value = "${session.totalWordsFoundInRun}",
                     accent = CobaltSecondary
                 )
                 SummaryStat(
-                    label = "Best Streak",
-                    value = "${session.comboStreak}x",
+                    label = "Grids Cleared",
+                    value = "${session.boardsCleared}",
                     accent = EmeraldTertiary
                 )
             }
@@ -617,50 +772,13 @@ private fun RoundSummaryContent(
         if (session.timeBonusAwarded > 0) {
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "Includes +${session.timeBonusAwarded} Full-Clear Time Bonus!",
+                text = "Includes +${session.timeBonusAwarded} Speed Clear Bonus!",
                 style = MaterialTheme.typography.labelLarge,
                 color = EmeraldTertiary
             )
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
-
-        if (missedWords.isNotEmpty()) {
-            Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Words You Could Have Found (${missedWords.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        missedWords.take(24).forEach { word ->
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(50)
-                            ) {
-                                Text(
-                                    text = word,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(24.dp))
 
         if (session.mode != GameMode.DAILY_CHALLENGE) {
             Button(
@@ -688,10 +806,6 @@ private fun RoundSummaryContent(
             shape = MaterialTheme.shapes.medium
         ) {
             Text("Back to Home", style = MaterialTheme.typography.titleMedium)
-        }
-
-        TextButton(onClick = onBackToHub) {
-            Text("View Leaderboard & Stats")
         }
     }
 }

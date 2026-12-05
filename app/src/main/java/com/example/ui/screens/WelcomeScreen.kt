@@ -164,8 +164,8 @@ fun WelcomeScreen(
                 stepNumber = "1",
                 icon = Icons.Rounded.TouchApp,
                 accentColor = CoralPrimary,
-                title = "Unscramble & Tap Letters",
-                description = "Tap tiles from the 7-letter rack to spell 3+ letter words. Hit Submit to bank points and build streak multipliers."
+                title = "Swipe to Highlight Words",
+                description = "Drag your finger across letters horizontally, vertically, or diagonally to find every hidden word in the grid."
             )
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -175,7 +175,7 @@ fun WelcomeScreen(
                 icon = Icons.Rounded.Bolt,
                 accentColor = AmberGold,
                 title = "Time Killer Break Modes",
-                description = "Pick 45s Blitz (under 1 min), 2 Min, or 5 Min to fit any short break — find every hidden word before time runs out."
+                description = "Pick 45s Blitz (under 1 min), 2 Min, or 5 Min to fit any short break — clear grids quickly to earn bonus points."
             )
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -185,7 +185,7 @@ fun WelcomeScreen(
                 icon = Icons.Rounded.CalendarMonth,
                 accentColor = CobaltSecondary,
                 title = "Daily Challenges & Global Ranks",
-                description = "Play today's shared Daily Challenge, keep your streak alive, and climb the Global Leaderboard."
+                description = "Solve today's shared Daily Word Search grid, keep your streak alive, and climb the Global Leaderboard."
             )
 
             Spacer(modifier = Modifier.height(10.dp))

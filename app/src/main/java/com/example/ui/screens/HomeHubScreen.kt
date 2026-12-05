@@ -378,7 +378,7 @@ private fun PlayHubTab(
                         text = if (completedDailyToday) {
                             "Completed today! Replay to sharpen your score."
                         } else {
-                            "Everyone worldwide gets the same 7-letter rack today. Keep your streak alive!"
+                            "Everyone worldwide gets the same Daily Word Search grid today. Keep your streak alive!"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color.White.copy(alpha = 0.88f)
@@ -445,7 +445,7 @@ private fun PlayHubTab(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Short-break scrambled word hunt",
+                            text = "Short-break word search hunt",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -970,7 +970,7 @@ private fun ProfileTab(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Rack ${run.letters} • ${run.wordsFoundCount}/${run.totalPossibleWords} words",
+                                text = "Theme ${run.letters} • ${run.wordsFoundCount}/${run.totalPossibleWords} words",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

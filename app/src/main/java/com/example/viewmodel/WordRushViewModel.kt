@@ -8,12 +8,14 @@ import com.example.data.WordRushRepository
 import com.example.engine.PuzzleEngine
 import com.example.model.GameMode
 import com.example.model.GameRun
+import com.example.model.GridCell
 import com.example.model.LeaderboardEntry
 import com.example.model.LocalPlayerStats
 import com.example.model.LocalRunRecord
-import com.example.model.PuzzleBoard
+import com.example.model.PlacedWord
 import com.example.model.UiState
 import com.example.model.UserProfile
+import com.example.model.WordSearchBoard
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -27,7 +29,6 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -36,10 +37,12 @@ import java.util.UUID
 
 data class GameSessionState(
     val mode: GameMode,
-    val board: PuzzleBoard,
-    val rackLetters: List<Char>,
-    val selectedRackIndices: List<Int> = emptyList(),
-    val foundWords: List<String> = emptyList(),
+    val board: WordSearchBoard,
+    val foundWords: List<PlacedWord> = emptyList(),
+    val hintedCell: GridCell? = null,
+    val boardsCleared: Int = 0,
+    val totalWordsFoundInRun: Int = 0,
+    val totalWordsInRun: Int = 0,
     val score: Int = 0,
     val comboStreak: Int = 0,
     val remainingSeconds: Int,
@@ -50,8 +53,8 @@ data class GameSessionState(
     val isFeedbackPositive: Boolean = true,
     val isNewPersonalBest: Boolean = false
 ) {
-    val currentWord: String
-        get() = selectedRackIndices.mapNotNull { rackLetters.getOrNull(it) }.joinToString("")
+    val foundWordNames: Set<String>
+        get() = foundWords.map { it.word }.toSet()
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -190,20 +193,24 @@ class WordRushViewModel(
 
     fun startNewGame(mode: GameMode) {
         timerJob?.cancel()
-        val board = if (mode == GameMode.DAILY_CHALLENGE) {
-            puzzleEngine.generateDailyPuzzle(todayDate)
-        } else {
-            puzzleEngine.generateTimeKillerPuzzle()
-        }
-        val session = GameSessionState(
+        val board = createBoardForMode(mode)
+        _activeSession.value = GameSessionState(
             mode = mode,
             board = board,
-            rackLetters = board.rackLetters,
+            totalWordsInRun = board.placedWords.size,
             remainingSeconds = mode.durationSeconds,
             totalSeconds = mode.durationSeconds
         )
-        _activeSession.value = session
         startTimer()
+    }
+
+    private fun createBoardForMode(mode: GameMode): WordSearchBoard {
+        return when (mode) {
+            GameMode.TIME_KILLER_45S -> puzzleEngine.generateTimeKillerBoard(gridSize = 8, wordCount = 6)
+            GameMode.TIME_KILLER_2M -> puzzleEngine.generateTimeKillerBoard(gridSize = 9, wordCount = 8)
+            GameMode.TIME_KILLER_5M -> puzzleEngine.generateTimeKillerBoard(gridSize = 10, wordCount = 10)
+            GameMode.DAILY_CHALLENGE -> puzzleEngine.generateDailyBoard(todayDate)
+        }
     }
 
     private fun startTimer() {
@@ -226,112 +233,119 @@ class WordRushViewModel(
         }
     }
 
-    fun tapRackTile(index: Int) {
-        _activeSession.update { state ->
-            if (state == null || state.isFinished) return@update state
-            if (index !in state.rackLetters.indices) return@update state
-            if (index in state.selectedRackIndices) {
-                // Tapping an already selected rack tile removes its last occurrence cleanly
-                state.copy(
-                    selectedRackIndices = state.selectedRackIndices - index,
-                    feedbackText = null
-                )
-            } else {
-                state.copy(
-                    selectedRackIndices = state.selectedRackIndices + index,
-                    feedbackText = null
-                )
-            }
-        }
+    fun readDraggedWord(start: GridCell, end: GridCell): String {
+        val session = _activeSession.value ?: return ""
+        val cells = puzzleEngine.extractLineCells(start, end)
+        if (cells.isEmpty()) return ""
+        return cells.mapNotNull { cell ->
+            session.board.grid.getOrNull(cell.row)?.getOrNull(cell.col)
+        }.joinToString("")
     }
 
-    fun tapSlotIndex(slotPosition: Int) {
-        _activeSession.update { state ->
-            if (state == null || state.isFinished) return@update state
-            if (slotPosition !in state.selectedRackIndices.indices) return@update state
-            val updated = state.selectedRackIndices.toMutableList()
-            updated.removeAt(slotPosition)
-            state.copy(selectedRackIndices = updated, feedbackText = null)
-        }
-    }
-
-    fun clearCurrentWord() {
-        _activeSession.update { state ->
-            if (state == null || state.isFinished) return@update state
-            state.copy(selectedRackIndices = emptyList(), feedbackText = null)
-        }
-    }
-
-    fun shuffleRack() {
-        _activeSession.update { state ->
-            if (state == null || state.isFinished) return@update state
-            val shuffled = state.rackLetters.shuffled()
-            state.copy(
-                rackLetters = shuffled,
-                selectedRackIndices = emptyList(),
-                feedbackText = null
-            )
-        }
-    }
-
-    fun submitCurrentWord() {
+    fun submitSelection(start: GridCell, end: GridCell) {
         val current = _activeSession.value ?: return
         if (current.isFinished) return
 
-        val candidate = current.currentWord
-        if (candidate.length < 3) {
-            _activeSession.update {
-                it?.copy(
-                    feedbackText = "Tap at least 3 letters",
-                    isFeedbackPositive = false
-                )
+        val cells = puzzleEngine.extractLineCells(start, end)
+        if (cells.size < 3) return
+
+        val forward = cells.mapNotNull { c ->
+            current.board.grid.getOrNull(c.row)?.getOrNull(c.col)
+        }.joinToString("")
+        val reverse = forward.reversed()
+
+        val alreadyFoundNames = current.foundWordNames
+        val matched = current.board.placedWords.firstOrNull { placed ->
+            placed.word !in alreadyFoundNames &&
+                (placed.word == forward || placed.word == reverse)
+        }
+
+        if (matched == null) {
+            // Check if they swiped an already-found word so we don't break streak unfairly
+            val alreadyFound = current.board.placedWords.any {
+                it.word in alreadyFoundNames && (it.word == forward || it.word == reverse)
+            }
+            if (!alreadyFound) {
+                _activeSession.update {
+                    it?.copy(
+                        comboStreak = 0,
+                        feedbackText = "$forward — keep searching!",
+                        isFeedbackPositive = false
+                    )
+                }
             }
             return
         }
 
-        if (candidate in current.foundWords) {
-            _activeSession.update {
-                it?.copy(
-                    selectedRackIndices = emptyList(),
-                    feedbackText = "$candidate already found!",
-                    isFeedbackPositive = false
-                )
-            }
-            return
-        }
+        val nextStreak = current.comboStreak + 1
+        val points = puzzleEngine.scoreForWord(matched.word, nextStreak)
+        val updatedFound = current.foundWords + matched
+        val nextScore = current.score + points
+        val nextWordsFoundInRun = current.totalWordsFoundInRun + 1
+        val clearedBoard = updatedFound.size >= current.board.placedWords.size
+        val streakSuffix = if (nextStreak >= 2) " • ${nextStreak}x Streak!" else ""
 
-        if (candidate in current.board.validWords) {
-            val nextStreak = current.comboStreak + 1
-            val points = puzzleEngine.scoreForWord(candidate, nextStreak)
-            val updatedFound = listOf(candidate) + current.foundWords
-            val nextScore = current.score + points
-            val streakLabel = if (nextStreak >= 2) " • ${nextStreak}x Streak!" else ""
-            val foundAll = updatedFound.size >= current.board.validWords.size
-
-            _activeSession.update {
-                it?.copy(
-                    foundWords = updatedFound,
-                    score = nextScore,
-                    comboStreak = nextStreak,
-                    selectedRackIndices = emptyList(),
-                    feedbackText = "+$points pts for $candidate$streakLabel",
-                    isFeedbackPositive = true
-                )
-            }
-            if (foundAll) {
+        if (clearedBoard) {
+            if (current.mode == GameMode.DAILY_CHALLENGE) {
+                _activeSession.update {
+                    it?.copy(
+                        foundWords = updatedFound,
+                        hintedCell = null,
+                        boardsCleared = it.boardsCleared + 1,
+                        totalWordsFoundInRun = nextWordsFoundInRun,
+                        score = nextScore,
+                        comboStreak = nextStreak,
+                        feedbackText = "+$points pts for ${matched.word}!",
+                        isFeedbackPositive = true
+                    )
+                }
                 timerJob?.cancel()
-                val bonus = current.remainingSeconds * 3
-                finishRound(timeBonus = bonus)
+                finishRound(timeBonus = current.remainingSeconds * 4)
+            } else {
+                // Time Killer: award board clear bonus and immediately roll onto next grid!
+                val clearBonus = 150
+                val nextBoard = createBoardForMode(current.mode)
+                _activeSession.update {
+                    it?.copy(
+                        board = nextBoard,
+                        foundWords = emptyList(),
+                        hintedCell = null,
+                        boardsCleared = it.boardsCleared + 1,
+                        totalWordsFoundInRun = nextWordsFoundInRun,
+                        totalWordsInRun = it.totalWordsInRun + nextBoard.placedWords.size,
+                        score = nextScore + clearBonus,
+                        comboStreak = nextStreak,
+                        feedbackText = "Grid cleared! +$clearBonus bonus — new grid!",
+                        isFeedbackPositive = true
+                    )
+                }
             }
         } else {
             _activeSession.update {
                 it?.copy(
-                    comboStreak = 0,
-                    selectedRackIndices = emptyList(),
-                    feedbackText = "$candidate not in dictionary",
-                    isFeedbackPositive = false
+                    foundWords = updatedFound,
+                    hintedCell = null,
+                    totalWordsFoundInRun = nextWordsFoundInRun,
+                    score = nextScore,
+                    comboStreak = nextStreak,
+                    feedbackText = "+$points pts for ${matched.word}$streakSuffix",
+                    isFeedbackPositive = true
                 )
             }
+        }
+    }
+
+    fun useHint() {
+        val current = _activeSession.value ?: return
+        if (current.isFinished) return
+        val unfound = current.board.placedWords.firstOrNull { it.word !in current.foundWordNames }
+            ?: return
+        _activeSession.update {
+            it?.copy(
+                hintedCell = GridCell(unfound.startRow, unfound.startCol),
+                feedbackText = "Hint: Look for ${unfound.word.first()} (${unfound.word})",
+                isFeedbackPositive = true
+            )
         }
     }
 
@@ -358,9 +372,9 @@ class WordRushViewModel(
             score = finalScore,
             timeBonusAwarded = timeBonus,
             isFinished = true,
-            selectedRackIndices = emptyList(),
+            hintedCell = null,
             isNewPersonalBest = isNewBest,
-            feedbackText = if (timeBonus > 0) "Cleared all words! +$timeBonus time bonus" else null,
+            feedbackText = if (timeBonus > 0) "Daily Grid Cleared! +$timeBonus speed bonus" else null,
             isFeedbackPositive = true
         )
 
@@ -368,9 +382,9 @@ class WordRushViewModel(
             runId = "run_${UUID.randomUUID().toString().replace("-", "").take(16)}",
             mode = current.mode,
             score = finalScore,
-            wordsFoundCount = current.foundWords.size,
-            totalPossibleWords = current.board.validWords.size,
-            letters = current.board.rackString,
+            wordsFoundCount = current.totalWordsFoundInRun,
+            totalPossibleWords = current.totalWordsInRun.coerceAtLeast(1),
+            letters = current.board.themeCode,
             durationSeconds = current.totalSeconds,
             challengeDate = current.board.challengeDate
         )
@@ -382,7 +396,6 @@ class WordRushViewModel(
             if (repository != null && !currentUserId.isNullOrBlank()) {
                 val result = repository.submitCompletedRun(currentUserId, playerDisplayName, record)
                 if (result.isFailure) {
-                    // Re-queue if cloud submission failed while offline/transiently unavailable
                     localGameStore.recordRunLocally(record, queueForCloudSync = true)
                     _syncMessage.value = "Saved offline — will sync when online."
                 }

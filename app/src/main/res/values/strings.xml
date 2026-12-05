@@ -2,7 +2,7 @@
     <string name="app_name">Word Rush</string>
     <string name="made_by_stephen">Made by: Stephen</string>
     <string name="welcome_title">Word Rush</string>
-    <string name="welcome_subtitle">Find as many words as you can from scrambled letters before time runs out.</string>
+    <string name="welcome_subtitle">Find all hidden words in the letter grid before time runs out.</string>
     <string name="how_to_play">How to Play</string>
     <string name="start_playing">Let\'s Play</string>
     <string name="sign_in_google">Sign in with Google</string>

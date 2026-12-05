@@ -18,28 +18,28 @@ enum class GameMode(
         title = "Blitz (< 1 Min)",
         shortLabel = "45s Blitz",
         durationSeconds = 45,
-        subtitle = "Under 1 minute! Rapid break sprint"
+        subtitle = "Under 1 minute! Fast 8x8 word search"
     ),
     TIME_KILLER_2M(
         id = "TIME_KILLER_2M",
         title = "2-Min Rush",
         shortLabel = "2 Min",
         durationSeconds = 120,
-        subtitle = "Classic 2-minute word hunt"
+        subtitle = "Classic 2-minute multi-grid word search"
     ),
     TIME_KILLER_5M(
         id = "TIME_KILLER_5M",
         title = "5-Min Marathon",
         shortLabel = "5 Min",
         durationSeconds = 300,
-        subtitle = "Find every possible word in 5 minutes"
+        subtitle = "Clear as many grids as possible in 5 minutes"
     ),
     DAILY_CHALLENGE(
         id = "DAILY_CHALLENGE",
         title = "Daily Challenge",
         shortLabel = "Daily",
         durationSeconds = 120,
-        subtitle = "Today's shared global puzzle"
+        subtitle = "Today's shared global word search grid"
     );
 
     companion object {
@@ -127,11 +127,38 @@ data class LocalPlayerStats(
     val pendingSyncRuns: List<LocalRunRecord> = emptyList()
 )
 
-data class PuzzleBoard(
-    val rackLetters: List<Char>,
-    val validWords: Set<String>,
+data class GridCell(
+    val row: Int,
+    val col: Int
+)
+
+data class PlacedWord(
+    val word: String,
+    val startRow: Int,
+    val startCol: Int,
+    val endRow: Int,
+    val endCol: Int,
+    val colorIndex: Int
+) {
+    fun cells(): List<GridCell> {
+        val dr = endRow.compareTo(startRow)
+        val dc = endCol.compareTo(startCol)
+        val steps = maxOf(kotlin.math.abs(endRow - startRow), kotlin.math.abs(endCol - startCol))
+        return (0..steps).map { step ->
+            GridCell(startRow + dr * step, startCol + dc * step)
+        }
+    }
+}
+
+data class WordSearchBoard(
+    val boardId: String,
+    val themeName: String,
+    val rows: Int,
+    val cols: Int,
+    val grid: List<List<Char>>,
+    val placedWords: List<PlacedWord>,
     val challengeDate: String? = null
 ) {
-    val rackString: String
-        get() = rackLetters.joinToString("")
+    val themeCode: String
+        get() = themeName.uppercase().replace(Regex("[^A-Z0-9]"), "").take(16).padEnd(4, 'X')
 }

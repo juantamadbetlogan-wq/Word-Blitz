@@ -1,173 +1,222 @@
 package com.example.engine
 
 import android.content.Context
-import com.example.R
-import com.example.model.PuzzleBoard
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import com.example.model.GridCell
+import com.example.model.PlacedWord
+import com.example.model.WordSearchBoard
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import kotlin.math.abs
 import kotlin.random.Random
 
+@Suppress("UNUSED_PARAMETER")
 class PuzzleEngine(context: Context) {
-    private val appContext = context.applicationContext
-
-    private val dictionary: Set<String> by lazy {
-        loadDictionary()
-    }
-
-    private fun loadDictionary(): Set<String> {
-        val words = HashSet<String>(4096)
-        appContext.resources.openRawResource(R.raw.word_list).use { inputStream ->
-            BufferedReader(InputStreamReader(inputStream)).use { reader ->
-                reader.forEachLine { line ->
-                    line.trim()
-                        .split(Regex("\\s+"))
-                        .forEach { token ->
-                            val upper = token.trim().uppercase(Locale.US)
-                            if (upper.length in 3..8 && upper.all { it in 'A'..'Z' }) {
-                                words.add(upper)
-                            }
-                        }
-                }
-            }
-        }
-        return words
-    }
 
     fun todayDateString(): String {
         val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         return formatter.format(Date())
     }
 
-    fun generateTimeKillerPuzzle(seed: Long = System.nanoTime()): PuzzleBoard {
+    fun generateTimeKillerBoard(
+        gridSize: Int,
+        wordCount: Int,
+        seed: Long = System.nanoTime()
+    ): WordSearchBoard {
         val rng = Random(seed)
-        val baseWord = CURATED_RACKS[rng.nextInt(CURATED_RACKS.size)]
-        return buildBoard(baseWord, rng, challengeDate = null)
+        val theme = THEMED_POOLS[rng.nextInt(THEMED_POOLS.size)]
+        return buildWordSearchGrid(
+            themeName = theme.first,
+            candidateWords = theme.second,
+            rows = gridSize,
+            cols = gridSize,
+            targetWordCount = wordCount,
+            rng = rng,
+            challengeDate = null
+        )
     }
 
-    fun generateDailyPuzzle(dateString: String = todayDateString()): PuzzleBoard {
+    fun generateDailyBoard(dateString: String = todayDateString()): WordSearchBoard {
         val hash = abs(dateString.hashCode())
-        val baseWord = CURATED_RACKS[hash % CURATED_RACKS.size]
-        val rng = Random(dateString.hashCode().toLong() * 31L + 7L)
-        return buildBoard(baseWord, rng, challengeDate = dateString)
+        val theme = THEMED_POOLS[hash % THEMED_POOLS.size]
+        val rng = Random(dateString.hashCode().toLong() * 31L + 17L)
+        return buildWordSearchGrid(
+            themeName = theme.first,
+            candidateWords = theme.second,
+            rows = 9,
+            cols = 9,
+            targetWordCount = 8,
+            rng = rng,
+            challengeDate = dateString
+        )
     }
 
-    private fun buildBoard(
-        baseWord: String,
+    private fun buildWordSearchGrid(
+        themeName: String,
+        candidateWords: List<String>,
+        rows: Int,
+        cols: Int,
+        targetWordCount: Int,
         rng: Random,
         challengeDate: String?
-    ): PuzzleBoard {
-        val upper = baseWord.uppercase(Locale.US)
-        val validWords = findAllValidWords(upper)
-        val chars = upper.toMutableList()
-        repeat(4) {
-            chars.shuffle(rng)
-            if (chars.joinToString("") != upper) return@repeat
+    ): WordSearchBoard {
+        val grid = Array(rows) { CharArray(cols) { EMPTY } }
+        val placedWords = mutableListOf<PlacedWord>()
+
+        val pool = candidateWords
+            .map { it.trim().uppercase(Locale.US) }
+            .filter { it.length in 3..minOf(rows, cols) }
+            .distinct()
+            .shuffled(rng)
+
+        for (word in pool) {
+            if (placedWords.size >= targetWordCount) break
+            val placed = tryPlaceWord(word, grid, rows, cols, rng, placedWords.size)
+            if (placed != null) {
+                placedWords.add(placed)
+            }
         }
-        if (chars.joinToString("") == upper && chars.size >= 2) {
-            val tmp = chars[0]
-            chars[0] = chars[chars.lastIndex]
-            chars[chars.lastIndex] = tmp
+
+        // Fill remaining empty cells with weighted letters
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                if (grid[r][c] == EMPTY) {
+                    grid[r][c] = WEIGHTED_ALPHABET[rng.nextInt(WEIGHTED_ALPHABET.length)]
+                }
+            }
         }
-        return PuzzleBoard(
-            rackLetters = chars,
-            validWords = validWords,
+
+        return WordSearchBoard(
+            boardId = UUID.randomUUID().toString(),
+            themeName = themeName,
+            rows = rows,
+            cols = cols,
+            grid = grid.map { row -> row.toList() },
+            placedWords = placedWords.sortedBy { it.word },
             challengeDate = challengeDate
         )
     }
 
-    fun findAllValidWords(rack: String): Set<String> {
-        val rackCounts = IntArray(26)
-        rack.uppercase(Locale.US).forEach { ch ->
-            if (ch in 'A'..'Z') rackCounts[ch - 'A']++
-        }
-        val matches = LinkedHashSet<String>()
-        for (word in dictionary) {
-            if (word.length in 3..rack.length && canFormWord(word, rackCounts)) {
-                matches.add(word)
+    private fun tryPlaceWord(
+        word: String,
+        grid: Array<CharArray>,
+        rows: Int,
+        cols: Int,
+        rng: Random,
+        colorIndex: Int
+    ): PlacedWord? {
+        val dirs = DIRECTIONS.shuffled(rng)
+        val positions = buildList {
+            for (r in 0 until rows) {
+                for (c in 0 until cols) {
+                    add(r to c)
+                }
+            }
+        }.shuffled(rng)
+
+        // Prefer placements that overlap an existing letter at least once for a real crossword feel
+        var fallback: PlacedWord? = null
+        for ((dr, dc) in dirs) {
+            for ((startR, startC) in positions) {
+                val endR = startR + dr * (word.length - 1)
+                val endC = startC + dc * (word.length - 1)
+                if (endR !in 0 until rows || endC !in 0 until cols) continue
+
+                var valid = true
+                var overlaps = 0
+                for (i in word.indices) {
+                    val rr = startR + dr * i
+                    val cc = startC + dc * i
+                    val existing = grid[rr][cc]
+                    if (existing != EMPTY && existing != word[i]) {
+                        valid = false
+                        break
+                    }
+                    if (existing == word[i]) overlaps++
+                }
+                if (valid) {
+                    val candidate = PlacedWord(word, startR, startC, endR, endC, colorIndex)
+                    if (overlaps > 0) {
+                        commitWord(candidate, grid)
+                        return candidate
+                    } else if (fallback == null) {
+                        fallback = candidate
+                    }
+                }
             }
         }
-        // Always include the root word itself if 3..8 letters
-        val normalizedRack = rack.uppercase(Locale.US)
-        if (normalizedRack.length in 3..8) {
-            matches.add(normalizedRack)
+
+        if (fallback != null) {
+            commitWord(fallback, grid)
+            return fallback
         }
-        return matches.sortedWith(compareBy<String> { it.length }.thenBy { it }).toSet()
+        return null
     }
 
-    private fun canFormWord(word: String, rackCounts: IntArray): Boolean {
-        val needed = IntArray(26)
-        for (i in word.indices) {
-            val idx = word[i] - 'A'
-            if (idx !in 0..25) return false
-            needed[idx]++
-            if (needed[idx] > rackCounts[idx]) return false
+    private fun commitWord(placed: PlacedWord, grid: Array<CharArray>) {
+        val dr = placed.endRow.compareTo(placed.startRow)
+        val dc = placed.endCol.compareTo(placed.startCol)
+        for (i in placed.word.indices) {
+            grid[placed.startRow + dr * i][placed.startCol + dc * i] = placed.word[i]
         }
-        return true
+    }
+
+    fun extractLineCells(start: GridCell, end: GridCell): List<GridCell> {
+        val dr = end.row.compareTo(start.row)
+        val dc = end.col.compareTo(start.col)
+        val rowDiff = abs(end.row - start.row)
+        val colDiff = abs(end.col - start.col)
+        if (rowDiff != 0 && colDiff != 0 && rowDiff != colDiff) {
+            return emptyList()
+        }
+        val steps = maxOf(rowDiff, colDiff)
+        return (0..steps).map { step ->
+            GridCell(start.row + dr * step, start.col + dc * step)
+        }
     }
 
     fun scoreForWord(word: String, comboStreak: Int): Int {
-        val base = when (word.length) {
-            3 -> 30
-            4 -> 60
-            5 -> 110
-            6 -> 180
-            else -> 300
+        val base = when {
+            word.length <= 4 -> 50
+            word.length == 5 -> 80
+            word.length == 6 -> 110
+            else -> 150
         }
-        val streakBonus = (comboStreak.coerceAtLeast(1) - 1).coerceAtMost(5) * 10
-        return base + streakBonus
+        val bonus = (comboStreak.coerceAtLeast(1) - 1).coerceAtMost(5) * 15
+        return base + bonus
     }
 
     companion object {
-        private val CURATED_RACKS = listOf(
-            "STREAMS",
-            "PLANETS",
-            "TRAINED",
-            "GARDENS",
-            "CHAPTER",
-            "PAINTER",
-            "STORAGE",
-            "TEACHER",
-            "PLAYERS",
-            "FRIENDS",
-            "CASTLES",
-            "FLOWERS",
-            "LANTERN",
-            "SPARKLE",
-            "STARING",
-            "MASTERS",
-            "PRINTER",
-            "CLEANER",
-            "SMARTER",
-            "BRIGHTS",
-            "STAPLED",
-            "RETAINS",
-            "STAINED",
-            "PARTIES",
-            "CHARMED",
-            "MARKETS",
-            "BASKETS",
-            "CARPETS",
-            "PARCELS",
-            "PORTALS",
-            "CREATES",
-            "DESIGNS",
-            "STRANGE",
-            "RANGERS",
-            "TRADERS",
-            "PLATES",
-            "CLOUDS",
-            "DREAMS",
-            "LIGHTS",
-            "TRAILS",
-            "STONES",
-            "BRAINS",
-            "HEARTS",
-            "SMARTS",
-            "FLAMES"
+        private const val EMPTY = '\u0000'
+        private const val WEIGHTED_ALPHABET =
+            "AAAAAAAAABBCCDDDDEEEEEEEEEEEEFFGGGHHIIIIIIIIIJKLLLLMMNNNNNNOOOOOOOOPPQRRRRRRSSSSSSTTTTTTUUUUVVWWXYYZ"
+
+        // Horizontal, vertical, and diagonal in all 8 directions (preferring readable forward directions slightly)
+        private val DIRECTIONS = listOf(
+            0 to 1,   // right
+            1 to 0,   // down
+            1 to 1,   // down-right
+            -1 to 1,  // up-right
+            0 to -1,  // left
+            -1 to 0,  // up
+            1 to -1,  // down-left
+            -1 to -1  // up-left
+        )
+
+        private val THEMED_POOLS: List<Pair<String, List<String>>> = listOf(
+            "WordPlay" to listOf("SEARCH", "WORD", "PLAY", "GAME", "LIKE", "ENJOY", "LOVE", "HINT", "FIND", "GRID", "TILE", "RUSH"),
+            "Cosmos" to listOf("PLANET", "GALAXY", "STAR", "COMET", "ORBIT", "MOON", "SOLAR", "NEBULA", "METEOR", "COSMOS", "NOVA", "SPACE"),
+            "Ocean" to listOf("OCEAN", "WHALE", "CORAL", "WAVE", "SHARK", "TIDE", "REEF", "SHELL", "ANCHOR", "DOLPHIN", "PEARL", "COAST"),
+            "Nature" to listOf("FOREST", "RIVER", "CANYON", "MEADOW", "LEAF", "BLOOM", "TRAIL", "VALLEY", "PEAK", "CEDAR", "STREAM", "MOSS"),
+            "Weather" to listOf("STORM", "BREEZE", "CLOUD", "RAIN", "THUNDER", "FROST", "SUNNY", "MIST", "SLEET", "WIND", "HAIL", "SHINE"),
+            "Kitchen" to listOf("BAKE", "ROAST", "SPICE", "TOAST", "PLATE", "SPOON", "CREAM", "HONEY", "BREAD", "FRUIT", "SAUCE", "SUGAR"),
+            "Travel" to listOf("TRAIN", "FLIGHT", "BRIDGE", "HARBOR", "HOTEL", "TICKET", "ROUTE", "MAP", "ISLAND", "COMPASS", "CITY", "TOUR"),
+            "Music" to listOf("RHYTHM", "CHORD", "PIANO", "GUITAR", "TEMPO", "MELODY", "SONG", "BEAT", "FLUTE", "DRUM", "VIOLIN", "NOTE"),
+            "Gems" to listOf("CRYSTAL", "AMBER", "RUBY", "PEARL", "EMERALD", "GOLD", "SILVER", "JADE", "OPAL", "TOPAZ", "QUARTZ", "JEWEL"),
+            "Animals" to listOf("TIGER", "EAGLE", "PANDA", "OTTER", "FALCON", "WOLF", "ZEBRA", "KOALA", "LION", "HAWK", "DEER", "FOX"),
+            "Castle" to listOf("CASTLE", "CROWN", "KNIGHT", "SHIELD", "TOWER", "MOAT", "THRONE", "BANNER", "ROYAL", "SWORD", "CREST", "KING"),
+            "Arcade" to listOf("SCORE", "LEVEL", "BONUS", "QUEST", "SPEED", "TIMER", "WINNER", "STREAK", "ARCADE", "POWER", "BADGE", "FLASH")
         )
     }
 }

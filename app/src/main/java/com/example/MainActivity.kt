@@ -194,11 +194,9 @@ private fun WordRushAuthenticatedOrOfflineHost(
     if (session != null) {
         GamePlayScreen(
             session = session,
-            onTapRackTile = viewModel::tapRackTile,
-            onTapSlot = viewModel::tapSlotIndex,
-            onClear = viewModel::clearCurrentWord,
-            onShuffle = viewModel::shuffleRack,
-            onSubmit = viewModel::submitCurrentWord,
+            readDraggedWord = viewModel::readDraggedWord,
+            onSubmitSelection = viewModel::submitSelection,
+            onUseHint = viewModel::useHint,
             onFinishEarly = viewModel::finishRoundEarly,
             onPlayAgain = viewModel::startNewGame,
             onExitToHub = viewModel::dismissSession
