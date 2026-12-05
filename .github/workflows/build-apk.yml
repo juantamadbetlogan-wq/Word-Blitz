@@ -45,6 +45,25 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Configure google-services.json for CI runner
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          elif [ ! -f app/google-services.json ]; then
+            python3 -c 'import json; open("app/google-services.json", "w").write(json.dumps({
+              "project_info": {"project_number": "000000000000", "project_id": "offline-ci-placeholder"},
+              "client": [{
+                "client_info": {"mobilesdk_app_id": "1:000000000000:android:0000000000000000", "android_client_info": {"package_name": "com.aistudio.wordrush.kpwqrz"}},
+                "oauth_client": [{"client_id": "placeholder-offline-ci-client", "client_type": 3}],
+                "api_key": [{"current_key": "placeholder-offline-ci-key"}],
+                "services": {"appinvite_service": {"other_platform_oauth_client": [{"client_id": "placeholder-offline-ci-client", "client_type": 3}]}}
+              }],
+              "configuration_version": "1"
+            }, indent=2))'
+          fi
+
       - name: Build Debug APK
         run: gradle :app:assembleDebug --no-daemon -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
 
