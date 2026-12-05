@@ -35,13 +35,17 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuthWebException
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -175,9 +179,12 @@ fun onGoogleSignInClicked(
         .addCredentialOption(signInOption)
         .build()
     scope.launch {
+        val activity = context as? Activity
+        if (activity == null) {
+            onAuthError("Google Sign-In requires an Activity context.")
+            return@launch
+        }
         try {
-            val activity = context as? Activity
-                ?: throw IllegalStateException("Google Sign-In requires an Activity context.")
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
@@ -189,10 +196,53 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
+        } catch (e: GetCredentialProviderConfigurationException) {
+            Log.w("Auth", "Credential provider unavailable (no Google Play Services); falling back to web OAuth: ${e.message}")
+            signInWithGoogleWebFallback(activity, onAuthSuccess, onAuthError, onAuthCancelled)
+        } catch (e: NoCredentialException) {
+            Log.w("Auth", "No Google credential provider returned credentials; trying web OAuth fallback: ${e.message}")
+            signInWithGoogleWebFallback(activity, onAuthSuccess, onAuthError, onAuthCancelled)
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
             onAuthError(e.localizedMessage ?: "Sign in failed")
         }
+    }
+}
+
+private suspend fun signInWithGoogleWebFallback(
+    activity: Activity,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+    onAuthCancelled: () -> Unit
+) {
+    try {
+        val pending = Firebase.auth.pendingAuthResult
+        if (pending != null) {
+            pending.await()
+            if (Firebase.auth.currentUser != null) {
+                onAuthSuccess()
+                return
+            }
+        }
+        val provider = OAuthProvider.newBuilder("google.com")
+            .addCustomParameter("prompt", "select_account")
+            .build()
+        Firebase.auth.startActivityForSignInWithProvider(activity, provider).await()
+        if (Firebase.auth.currentUser != null) {
+            onAuthSuccess()
+        } else {
+            onAuthError("Browser sign-in did not complete. Please try again.")
+        }
+    } catch (e: FirebaseAuthWebException) {
+        if (e.errorCode == "ERROR_WEB_CONTEXT_CANCELED") {
+            onAuthCancelled()
+        } else {
+            Log.e("Auth", "Web OAuth sign-in failed (${e.errorCode})", e)
+            onAuthError(e.localizedMessage ?: "Browser Google Sign-In failed")
+        }
+    } catch (e: Exception) {
+        Log.e("Auth", "Web OAuth fallback failed", e)
+        onAuthError(e.localizedMessage ?: "Sign in failed")
     }
 }
 
