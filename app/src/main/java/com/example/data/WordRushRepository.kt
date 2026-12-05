@@ -1,0 +1,326 @@
+package com.example.data
+
+import android.content.Context
+import com.example.R
+import com.example.model.GameMode
+import com.example.model.GameRun
+import com.example.model.LeaderboardEntry
+import com.example.model.LocalRunRecord
+import com.example.model.UserProfile
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+class WordRushRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private fun requireUserId(): String {
+        return auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+    }
+
+    private fun sanitizeDisplayName(rawName: String?): String {
+        val trimmed = (rawName ?: "").trim().ifBlank { "Word Player" }
+        return trimmed.take(50)
+    }
+
+    private fun sanitizeDocId(raw: String): String {
+        val cleaned = raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+        return cleaned.take(120).ifBlank { "entry_${System.currentTimeMillis()}" }
+    }
+
+    fun observeUserProfile(userId: String): Flow<UserProfile?> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch" }
+        val path = "users/$uid"
+        emitAll(
+            db.collection("users").document(uid)
+                .snapshots()
+                .map { snapshot ->
+                    if (!snapshot.exists()) null
+                    else snapshot.toObject(
+                        UserProfile::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeRecentRuns(userId: String): Flow<List<GameRun>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch" }
+        val path = "users/$uid/game_runs"
+        emitAll(
+            db.collection("users").document(uid).collection("game_runs")
+                .limit(30)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        GameRun::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeLeaderboard(mode: GameMode, todayDate: String): Flow<List<LeaderboardEntry>> = flow {
+        val uid = requireUserId()
+        val path = "leaderboard"
+        emitAll(
+            db.collection("leaderboard")
+                .whereEqualTo("mode", mode.id)
+                .limit(100)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        LeaderboardEntry::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                        .let { entries ->
+                            if (mode == GameMode.DAILY_CHALLENGE) {
+                                entries.filter { it.challengeDate == todayDate }
+                            } else {
+                                entries
+                            }
+                        }
+                        .sortedWith(
+                            compareByDescending<LeaderboardEntry> { it.score }
+                                .thenByDescending { it.wordsFoundCount }
+                        )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun ensureUserProfile(userId: String, displayName: String): Result<Unit> {
+        var docPath = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch" }
+            val safeName = sanitizeDisplayName(displayName)
+            val userRef = db.collection("users").document(uid)
+            docPath = userRef.path
+            val snapshot = userRef.get().await()
+            if (!snapshot.exists()) {
+                val payload = mapOf(
+                    "userId" to uid,
+                    "displayName" to safeName,
+                    "bestScore45s" to 0L,
+                    "bestScore2m" to 0L,
+                    "bestScore5m" to 0L,
+                    "totalScore" to 0L,
+                    "totalWordsFound" to 0L,
+                    "gamesPlayed" to 0L,
+                    "dailyStreak" to 0L,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                userRef.set(payload).await()
+            } else if (snapshot.getString("displayName") != safeName) {
+                userRef.update(
+                    mapOf(
+                        "displayName" to safeName,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitCompletedRun(
+        userId: String,
+        displayName: String,
+        run: LocalRunRecord
+    ): Result<Unit> {
+        var currentPath = "users/$userId/game_runs"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch" }
+            val safeName = sanitizeDisplayName(displayName)
+            val boundedScore = run.score.coerceIn(0, 1_000_000).toLong()
+            val boundedWords = run.wordsFoundCount.coerceIn(0, 1000).toLong()
+            val boundedPossible = run.totalPossibleWords.coerceIn(1, 1000).toLong()
+            val boundedLetters = run.letters.take(16).padEnd(4, 'A')
+            val boundedDuration = run.durationSeconds.coerceIn(1, 600).toLong()
+            val safeRunId = sanitizeDocId(run.runId)
+
+            // 1. Write immutable game_run log
+            val runRef = db.collection("users").document(uid)
+                .collection("game_runs").document(safeRunId)
+            currentPath = runRef.path
+            val runPayload = mutableMapOf<String, Any?>(
+                "userId" to uid,
+                "mode" to run.mode.id,
+                "score" to boundedScore,
+                "wordsFoundCount" to boundedWords,
+                "totalPossibleWords" to boundedPossible,
+                "letters" to boundedLetters,
+                "durationSeconds" to boundedDuration,
+                "challengeDate" to run.challengeDate?.take(20),
+                "createdAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null } as Map<String, Any>
+            runRef.set(runPayload).await()
+
+            // 2. Ensure/Update UserProfile stats preserving createdAt
+            val userRef = db.collection("users").document(uid)
+            currentPath = userRef.path
+            val userSnap = userRef.get().await()
+            if (!userSnap.exists()) {
+                val newBest45s = if (run.mode == GameMode.TIME_KILLER_45S) boundedScore else 0L
+                val newBest2m = if (run.mode == GameMode.TIME_KILLER_2M) boundedScore else 0L
+                val newBest5m = if (run.mode == GameMode.TIME_KILLER_5M) boundedScore else 0L
+                val initStreak = if (run.mode == GameMode.DAILY_CHALLENGE && !run.challengeDate.isNullOrBlank()) 1L else 0L
+                val createProfilePayload = mutableMapOf<String, Any?>(
+                    "userId" to uid,
+                    "displayName" to safeName,
+                    "bestScore45s" to newBest45s,
+                    "bestScore2m" to newBest2m,
+                    "bestScore5m" to newBest5m,
+                    "totalScore" to boundedScore,
+                    "totalWordsFound" to boundedWords,
+                    "gamesPlayed" to 1L,
+                    "dailyStreak" to initStreak,
+                    "lastDailyDate" to run.challengeDate?.take(20),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null } as Map<String, Any>
+                userRef.set(createProfilePayload).await()
+            } else {
+                val curBest45s = userSnap.getLong("bestScore45s") ?: 0L
+                val curBest2m = userSnap.getLong("bestScore2m") ?: 0L
+                val curBest5m = userSnap.getLong("bestScore5m") ?: 0L
+                val curTotalScore = userSnap.getLong("totalScore") ?: 0L
+                val curTotalWords = userSnap.getLong("totalWordsFound") ?: 0L
+                val curGamesPlayed = userSnap.getLong("gamesPlayed") ?: 0L
+                val curStreak = userSnap.getLong("dailyStreak") ?: 0L
+                val curLastDaily = userSnap.getString("lastDailyDate")
+
+                val nextBest45s = if (run.mode == GameMode.TIME_KILLER_45S) maxOf(curBest45s, boundedScore) else curBest45s
+                val nextBest2m = if (run.mode == GameMode.TIME_KILLER_2M) maxOf(curBest2m, boundedScore) else curBest2m
+                val nextBest5m = if (run.mode == GameMode.TIME_KILLER_5M) maxOf(curBest5m, boundedScore) else curBest5m
+
+                var nextStreak = curStreak
+                var nextLastDaily = curLastDaily
+                if (run.mode == GameMode.DAILY_CHALLENGE && !run.challengeDate.isNullOrBlank()) {
+                    if (curLastDaily != run.challengeDate) {
+                        nextStreak = (curStreak + 1L).coerceAtMost(10_000L)
+                        nextLastDaily = run.challengeDate.take(20)
+                    }
+                }
+
+                val updatePayload = mutableMapOf<String, Any?>(
+                    "displayName" to safeName,
+                    "bestScore45s" to nextBest45s.coerceAtMost(1_000_000L),
+                    "bestScore2m" to nextBest2m.coerceAtMost(1_000_000L),
+                    "bestScore5m" to nextBest5m.coerceAtMost(1_000_000L),
+                    "totalScore" to (curTotalScore + boundedScore).coerceAtMost(100_000_000L),
+                    "totalWordsFound" to (curTotalWords + boundedWords).coerceAtMost(10_000_000L),
+                    "gamesPlayed" to (curGamesPlayed + 1L).coerceAtMost(1_000_000L),
+                    "dailyStreak" to nextStreak,
+                    "lastDailyDate" to nextLastDaily,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null } as Map<String, Any>
+                userRef.update(updatePayload).await()
+            }
+
+            // 3. Upsert Global Leaderboard entry (only overwrite if score >= existing)
+            val entryId = if (run.mode == GameMode.DAILY_CHALLENGE && !run.challengeDate.isNullOrBlank()) {
+                sanitizeDocId("${uid}_DAILY_${run.challengeDate}")
+            } else {
+                sanitizeDocId("${uid}_${run.mode.id}")
+            }
+            val lbRef = db.collection("leaderboard").document(entryId)
+            currentPath = lbRef.path
+            val lbSnap = lbRef.get().await()
+            if (!lbSnap.exists()) {
+                val lbPayload = mutableMapOf<String, Any?>(
+                    "userId" to uid,
+                    "displayName" to safeName,
+                    "mode" to run.mode.id,
+                    "score" to boundedScore,
+                    "wordsFoundCount" to boundedWords,
+                    "challengeDate" to run.challengeDate?.take(20),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null } as Map<String, Any>
+                lbRef.set(lbPayload).await()
+            } else {
+                val existingScore = lbSnap.getLong("score") ?: 0L
+                if (boundedScore >= existingScore) {
+                    val lbUpdate = mutableMapOf<String, Any?>(
+                        "displayName" to safeName,
+                        "score" to boundedScore,
+                        "wordsFoundCount" to boundedWords,
+                        "challengeDate" to run.challengeDate?.take(20),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ).filterValues { it != null } as Map<String, Any>
+                    lbRef.update(lbUpdate).await()
+                }
+            }
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, currentPath)
+            Result.failure(e)
+        }
+    }
+}

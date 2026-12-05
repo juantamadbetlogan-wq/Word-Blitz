@@ -1,0 +1,214 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.auth.attemptAutoSignIn
+import com.example.data.LocalGameStore
+import com.example.data.WordRushRepository
+import com.example.engine.PuzzleEngine
+import com.example.ui.screens.AuthGateScreen
+import com.example.ui.screens.GamePlayScreen
+import com.example.ui.screens.HomeHubScreen
+import com.example.ui.screens.WelcomeScreen
+import com.example.ui.theme.WordRushTheme
+import com.example.util.NetworkMonitor
+import com.example.viewmodel.WordRushViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            WordRushTheme {
+                WordRushApp()
+            }
+        }
+    }
+}
+
+@Composable
+fun WordRushApp() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val localGameStore = remember(context) { LocalGameStore(context.applicationContext) }
+    val networkMonitor = remember(context) { NetworkMonitor(context.applicationContext) }
+    DisposableEffect(networkMonitor) {
+        onDispose { networkMonitor.release() }
+    }
+
+    val hasSeenWelcome by localGameStore.hasSeenWelcome.collectAsStateWithLifecycle(initialValue = null)
+    val isOnline by networkMonitor.isOnline.collectAsStateWithLifecycle()
+
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var isOfflineGuestMode by rememberSaveable { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+            if (auth.currentUser != null) {
+                isOfflineGuestMode = false
+            }
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    // Attempt silent Google auto sign-in once on launch
+    LaunchedEffect(Unit) {
+        val credentialManager = CredentialManager.create(context)
+        attemptAutoSignIn(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+            onUnauthenticated = { /* Wait on AuthGate or Offline choice */ },
+            scope = scope
+        )
+    }
+
+    when (hasSeenWelcome) {
+        null -> return
+        false -> {
+            WelcomeScreen(
+                onContinue = {
+                    scope.launch {
+                        localGameStore.markWelcomeSeen()
+                    }
+                }
+            )
+            return
+        }
+        true -> Unit
+    }
+
+    val user = currentUser
+    if (user == null && !isOfflineGuestMode) {
+        AuthGateScreen(
+            isOnline = isOnline,
+            onAuthSuccess = {
+                currentUser = Firebase.auth.currentUser
+            },
+            onContinueOffline = {
+                isOfflineGuestMode = true
+            },
+            onShowTutorial = {
+                scope.launch {
+                    localGameStore.resetWelcomeForTutorial()
+                }
+            }
+        )
+    } else if (user != null) {
+        val uid = user.uid
+        val displayName = user.displayName?.takeIf { it.isNotBlank() } ?: "Word Player"
+        key(uid) {
+            val vm: WordRushViewModel = viewModel(
+                key = uid,
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[APPLICATION_KEY])
+                        val databaseId = app.getString(R.string.firestore_database_id)
+                        val db = FirebaseFirestore.getInstance(databaseId)
+                        WordRushViewModel(
+                            puzzleEngine = PuzzleEngine(app),
+                            localGameStore = localGameStore,
+                            repository = WordRushRepository(db),
+                            currentUserId = uid,
+                            playerDisplayName = displayName,
+                            isOnline = networkMonitor.isOnline
+                        )
+                    }
+                }
+            )
+            WordRushAuthenticatedOrOfflineHost(
+                viewModel = vm,
+                isSignedIn = true,
+                onRequestSignInFromGuest = {},
+                onSignedOut = {
+                    isOfflineGuestMode = false
+                    currentUser = null
+                }
+            )
+        }
+    } else {
+        // Offline Guest mode — zero Firestore access
+        key("offline_guest") {
+            val vm: WordRushViewModel = viewModel(
+                key = "offline_guest",
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[APPLICATION_KEY])
+                        WordRushViewModel(
+                            puzzleEngine = PuzzleEngine(app),
+                            localGameStore = localGameStore,
+                            repository = null,
+                            currentUserId = null,
+                            playerDisplayName = "Offline Player",
+                            isOnline = networkMonitor.isOnline
+                        )
+                    }
+                }
+            )
+            WordRushAuthenticatedOrOfflineHost(
+                viewModel = vm,
+                isSignedIn = false,
+                onRequestSignInFromGuest = { isOfflineGuestMode = false },
+                onSignedOut = {}
+            )
+        }
+    }
+}
+
+@Composable
+private fun WordRushAuthenticatedOrOfflineHost(
+    viewModel: WordRushViewModel,
+    isSignedIn: Boolean,
+    onRequestSignInFromGuest: () -> Unit,
+    onSignedOut: () -> Unit
+) {
+    val activeSession by viewModel.activeSession.collectAsStateWithLifecycle()
+    val session = activeSession
+    if (session != null) {
+        GamePlayScreen(
+            session = session,
+            onTapRackTile = viewModel::tapRackTile,
+            onTapSlot = viewModel::tapSlotIndex,
+            onClear = viewModel::clearCurrentWord,
+            onShuffle = viewModel::shuffleRack,
+            onSubmit = viewModel::submitCurrentWord,
+            onFinishEarly = viewModel::finishRoundEarly,
+            onPlayAgain = viewModel::startNewGame,
+            onExitToHub = viewModel::dismissSession
+        )
+    } else {
+        HomeHubScreen(
+            viewModel = viewModel,
+            isSignedIn = isSignedIn,
+            onRequestSignInFromGuest = onRequestSignInFromGuest,
+            onSignedOut = onSignedOut
+        )
+    }
+}

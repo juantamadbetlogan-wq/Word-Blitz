@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Coral tile shadow -->
+    <path
+        android:fillColor="#9A3412"
+        android:pathData="M24,33 C24,29.7 26.7,27 30,27 L52,27 C55.3,27 58,29.7 58,33 L58,55 C58,58.3 55.3,61 52,61 L30,61 C26.7,61 24,58.3 24,55 Z" />
+    <!-- Vibrant Coral-Orange Letter Tile (W) -->
+    <path
+        android:fillColor="#FF5E3A"
+        android:pathData="M24,30 C24,26.7 26.7,24 30,24 L52,24 C55.3,24 58,26.7 58,30 L58,52 C58,55.3 55.3,58 52,58 L30,58 C26.7,58 24,55.3 24,52 Z" />
+    <!-- Bold W glyph -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30.5,33 L34.2,33 L36.8,45 L39.5,35.5 L42.5,35.5 L45.2,45 L47.8,33 L51.5,33 L47.2,50 L43.8,50 L41,40.5 L38.2,50 L34.8,50 Z" />
+
+    <!-- Amber tile shadow -->
+    <path
+        android:fillColor="#B45309"
+        android:pathData="M50,53 C50,49.7 52.7,47 56,47 L78,47 C81.3,47 84,49.7 84,53 L84,75 C84,78.3 81.3,81 78,81 L56,81 C52.7,81 50,78.3 50,75 Z" />
+    <!-- Warm Golden-Amber Letter Tile (R) -->
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M50,50 C50,46.7 52.7,44 56,44 L78,44 C81.3,44 84,46.7 84,50 L84,72 C84,75.3 81.3,78 78,78 L56,78 C52.7,78 50,75.3 50,72 Z" />
+    <!-- Bold R glyph -->
+    <path
+        android:fillColor="#111C38"
+        android:pathData="M58.5,52 L67.5,52 C71.2,52 73.5,54.2 73.5,57.4 C73.5,59.9 72,61.8 69.5,62.5 L74,70 L69.6,70 L65.7,63.2 L62.5,63.2 L62.5,70 L58.5,70 Z M62.5,55.5 L62.5,59.8 L67,59.8 C68.6,59.8 69.5,59 69.5,57.6 C69.5,56.3 68.6,55.5 67,55.5 Z" />
+
+    <!-- Teal accent pill spark -->
+    <path
+        android:fillColor="#2DD4BF"
+        android:pathData="M67,25 L71,29 L67,33 L63,29 Z" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M34,69 L37.5,72.5 L34,76 L30.5,72.5 Z" />
+</vector>

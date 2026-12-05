@@ -1,0 +1,194 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Player profile and personal best stats across Time Killer modes and Daily Challenges.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this profile."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public player display name."
+        },
+        "bestScore45s": {
+          "type": "integer",
+          "description": "Best score in 45-second Blitz mode."
+        },
+        "bestScore2m": {
+          "type": "integer",
+          "description": "Best score in 2-minute Time Killer mode."
+        },
+        "bestScore5m": {
+          "type": "integer",
+          "description": "Best score in 5-minute Time Killer mode."
+        },
+        "totalScore": {
+          "type": "integer",
+          "description": "Cumulative score across all completed runs."
+        },
+        "totalWordsFound": {
+          "type": "integer",
+          "description": "Total valid words discovered across all runs."
+        },
+        "gamesPlayed": {
+          "type": "integer",
+          "description": "Total completed games."
+        },
+        "dailyStreak": {
+          "type": "integer",
+          "description": "Consecutive daily challenges completed."
+        },
+        "lastDailyDate": {
+          "type": "string",
+          "description": "ISO date (YYYY-MM-DD) of last completed daily challenge."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of profile creation (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last profile update (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "bestScore45s",
+        "bestScore2m",
+        "bestScore5m",
+        "totalScore",
+        "totalWordsFound",
+        "gamesPlayed",
+        "dailyStreak",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GameRun": {
+      "title": "GameRun",
+      "description": "A completed Time Killer or Daily Challenge round saved to the player's history.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase UID."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["TIME_KILLER_45S", "TIME_KILLER_2M", "TIME_KILLER_5M", "DAILY_CHALLENGE"],
+          "description": "Game mode identifier."
+        },
+        "score": {
+          "type": "integer",
+          "description": "Final score earned in the round."
+        },
+        "wordsFoundCount": {
+          "type": "integer",
+          "description": "Number of valid words found."
+        },
+        "totalPossibleWords": {
+          "type": "integer",
+          "description": "Total possible words in the puzzle rack."
+        },
+        "letters": {
+          "type": "string",
+          "description": "Scrambled letter rack used in this round."
+        },
+        "durationSeconds": {
+          "type": "integer",
+          "description": "Duration limit in seconds."
+        },
+        "challengeDate": {
+          "type": "string",
+          "description": "Optional ISO date for Daily Challenge runs."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of run completion (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "mode",
+        "score",
+        "wordsFoundCount",
+        "totalPossibleWords",
+        "letters",
+        "durationSeconds",
+        "createdAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public high-score entry for global leaderboard competition without PII.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase UID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public player name."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["TIME_KILLER_45S", "TIME_KILLER_2M", "TIME_KILLER_5M", "DAILY_CHALLENGE"],
+          "description": "Game mode for this leaderboard entry."
+        },
+        "score": {
+          "type": "integer",
+          "description": "Best score achieved in this mode."
+        },
+        "wordsFoundCount": {
+          "type": "integer",
+          "description": "Words found in best run."
+        },
+        "challengeDate": {
+          "type": "string",
+          "description": "Optional ISO date for daily challenge leaderboard."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when entry was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when entry was last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "mode",
+        "score",
+        "wordsFoundCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Player personal stats and profile isolated per user."
+    },
+    "/users/{userId}/game_runs/{runId}": {
+      "schema": { "$ref": "#/entities/GameRun" },
+      "description": "Historical completed puzzle runs owned by the user."
+    },
+    "/leaderboard/{entryId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Global leaderboard high-score entries readable by authenticated players and writable only by the owning player."
+    }
+  }
+}

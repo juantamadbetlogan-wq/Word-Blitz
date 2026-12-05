@@ -1,0 +1,137 @@
+package com.example.model
+
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+
+enum class GameMode(
+    val id: String,
+    val title: String,
+    val shortLabel: String,
+    val durationSeconds: Int,
+    val subtitle: String
+) {
+    TIME_KILLER_45S(
+        id = "TIME_KILLER_45S",
+        title = "Blitz (< 1 Min)",
+        shortLabel = "45s Blitz",
+        durationSeconds = 45,
+        subtitle = "Under 1 minute! Rapid break sprint"
+    ),
+    TIME_KILLER_2M(
+        id = "TIME_KILLER_2M",
+        title = "2-Min Rush",
+        shortLabel = "2 Min",
+        durationSeconds = 120,
+        subtitle = "Classic 2-minute word hunt"
+    ),
+    TIME_KILLER_5M(
+        id = "TIME_KILLER_5M",
+        title = "5-Min Marathon",
+        shortLabel = "5 Min",
+        durationSeconds = 300,
+        subtitle = "Find every possible word in 5 minutes"
+    ),
+    DAILY_CHALLENGE(
+        id = "DAILY_CHALLENGE",
+        title = "Daily Challenge",
+        shortLabel = "Daily",
+        durationSeconds = 120,
+        subtitle = "Today's shared global puzzle"
+    );
+
+    companion object {
+        fun fromId(raw: String?): GameMode {
+            return entries.firstOrNull { it.id == raw } ?: TIME_KILLER_45S
+        }
+    }
+}
+
+sealed interface UiState<out T> {
+    data object Loading : UiState<Nothing>
+    data class Success<T>(val data: T) : UiState<T>
+    data class Error(val message: String) : UiState<Nothing>
+}
+
+@Keep
+@IgnoreExtraProperties
+data class UserProfile(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "Player",
+    val bestScore45s: Long = 0L,
+    val bestScore2m: Long = 0L,
+    val bestScore5m: Long = 0L,
+    val totalScore: Long = 0L,
+    val totalWordsFound: Long = 0L,
+    val gamesPlayed: Long = 0L,
+    val dailyStreak: Long = 0L,
+    val lastDailyDate: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class GameRun(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val mode: String = GameMode.TIME_KILLER_45S.id,
+    val score: Long = 0L,
+    val wordsFoundCount: Long = 0L,
+    val totalPossibleWords: Long = 1L,
+    val letters: String = "",
+    val durationSeconds: Long = 45L,
+    val challengeDate: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class LeaderboardEntry(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "Player",
+    val mode: String = GameMode.TIME_KILLER_45S.id,
+    val score: Long = 0L,
+    val wordsFoundCount: Long = 0L,
+    val challengeDate: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+data class LocalRunRecord(
+    val runId: String,
+    val mode: GameMode,
+    val score: Int,
+    val wordsFoundCount: Int,
+    val totalPossibleWords: Int,
+    val letters: String,
+    val durationSeconds: Int,
+    val challengeDate: String? = null,
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
+data class LocalPlayerStats(
+    val bestScore45s: Int = 0,
+    val bestScore2m: Int = 0,
+    val bestScore5m: Int = 0,
+    val totalScore: Int = 0,
+    val totalWordsFound: Int = 0,
+    val gamesPlayed: Int = 0,
+    val dailyStreak: Int = 0,
+    val lastDailyDate: String? = null,
+    val recentRuns: List<LocalRunRecord> = emptyList(),
+    val pendingSyncRuns: List<LocalRunRecord> = emptyList()
+)
+
+data class PuzzleBoard(
+    val rackLetters: List<Char>,
+    val validWords: Set<String>,
+    val challengeDate: String? = null
+) {
+    val rackString: String
+        get() = rackLetters.joinToString("")
+}

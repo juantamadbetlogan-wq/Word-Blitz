@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">Word Rush</string>
+    <string name="made_by_stephen">Made by: Stephen</string>
+    <string name="welcome_title">Word Rush</string>
+    <string name="welcome_subtitle">Find as many words as you can from scrambled letters before time runs out.</string>
+    <string name="how_to_play">How to Play</string>
+    <string name="start_playing">Let\'s Play</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="play_offline_guest">Play Offline</string>
+    <string name="time_killer_title">Time Killer</string>
+    <string name="daily_challenge_title">Daily Challenge</string>
+    <string name="leaderboard_title">Global Leaderboard</string>
+    <string name="offline_badge">Offline Ready</string>
+    <string name="online_badge">Online Synced</string>
+</resources>

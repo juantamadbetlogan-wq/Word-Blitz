@@ -1,0 +1,278 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ALICE_UID = "alice_123";
+const BOB_UID = "bob_456";
+
+const [emulatorHost, emulatorPortStr] = (
+  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
+).split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+test("Unauthenticated user cannot read or write users, game_runs, or leaderboard", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const past = new Date(Date.now() - 2000);
+
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(
+    unauthDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("game_runs")
+      .get()
+  );
+  await assertFails(
+    unauthDb
+      .collection("leaderboard")
+      .where("mode", "==", "TIME_KILLER_45S")
+      .get()
+  );
+  await assertFails(
+    unauthDb.collection("leaderboard").doc(`${ALICE_UID}_TIME_KILLER_45S`).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      mode: "TIME_KILLER_45S",
+      score: 120,
+      wordsFoundCount: 4,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+});
+
+test("User profile: owner create, partial update, cross-user denial, and ghost field denial", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      bestScore45s: 0,
+      bestScore2m: 0,
+      bestScore5m: 0,
+      totalScore: 0,
+      totalWordsFound: 0,
+      gamesPlayed: 0,
+      dailyStreak: 0,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Partial update preserving createdAt and userId
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      bestScore45s: 240,
+      totalScore: 240,
+      totalWordsFound: 8,
+      gamesPlayed: 1,
+      dailyStreak: 1,
+      lastDailyDate: "2026-12-04",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Immutable createdAt change rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      createdAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Ghost field rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      isAdmin: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Cross-user read & write rejected
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).update({
+      displayName: "Hacked",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
+test("Game runs subcollection: owner create/list succeed, update fails, cross-user fails", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("game_runs")
+      .doc("run_1")
+      .set({
+        userId: ALICE_UID,
+        mode: "TIME_KILLER_45S",
+        score: 310,
+        wordsFoundCount: 9,
+        totalPossibleWords: 22,
+        letters: "STREAM",
+        durationSeconds: 45,
+        createdAt: created,
+      })
+  );
+
+  // List subcollection without secondary filter succeeds (even when empty for Bob)
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("game_runs").get()
+  );
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("game_runs").get()
+  );
+
+  // Immutable game_run update fails
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("game_runs")
+      .doc("run_1")
+      .update({ score: 9999 })
+  );
+
+  // Cross-user read & write fail
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("game_runs").get()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("game_runs")
+      .doc("run_2")
+      .set({
+        userId: BOB_UID,
+        mode: "TIME_KILLER_45S",
+        score: 100,
+        wordsFoundCount: 3,
+        totalPossibleWords: 15,
+        letters: "PLANET",
+        durationSeconds: 45,
+        createdAt: created,
+      })
+  );
+});
+
+test("Leaderboard: filtered mode query succeeds, unfiltered fails, high-score monotonicity & cross-user isolation enforced", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+  const entryId = `${ALICE_UID}_TIME_KILLER_45S`;
+
+  await assertSucceeds(
+    aliceDb.collection("leaderboard").doc(entryId).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      mode: "TIME_KILLER_45S",
+      score: 250,
+      wordsFoundCount: 7,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Higher score update succeeds
+  await assertSucceeds(
+    aliceDb.collection("leaderboard").doc(entryId).update({
+      score: 420,
+      wordsFoundCount: 11,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Lower score update rejected
+  await assertFails(
+    aliceDb.collection("leaderboard").doc(entryId).update({
+      score: 100,
+      wordsFoundCount: 3,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Cross-user overwrite rejected
+  await assertFails(
+    bobDb.collection("leaderboard").doc(entryId).update({
+      score: 999,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Spoofed userId on create rejected
+  await assertFails(
+    bobDb.collection("leaderboard").doc(`${ALICE_UID}_TIME_KILLER_2M`).set({
+      userId: ALICE_UID,
+      displayName: "FakeAlice",
+      mode: "TIME_KILLER_2M",
+      score: 500,
+      wordsFoundCount: 12,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Mode-filtered query succeeds (matches Kotlin Repository query)
+  await assertSucceeds(
+    bobDb
+      .collection("leaderboard")
+      .where("mode", "==", "TIME_KILLER_45S")
+      .get()
+  );
+
+  // Unfiltered query rejected
+  await assertFails(bobDb.collection("leaderboard").get());
+
+  // Tampered future timestamp rejected
+  await assertFails(
+    bobDb.collection("leaderboard").doc(`${BOB_UID}_TIME_KILLER_45S`).set({
+      userId: BOB_UID,
+      displayName: "Bob",
+      mode: "TIME_KILLER_45S",
+      score: 300,
+      wordsFoundCount: 8,
+      createdAt: new Date(Date.now() + 60000),
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+});
