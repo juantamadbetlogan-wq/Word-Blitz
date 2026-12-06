@@ -202,6 +202,7 @@ private fun WordRushAuthenticatedOrOfflineHost(
 ) {
     val activity = LocalContext.current as? Activity
     val activeSession by viewModel.activeSession.collectAsStateWithLifecycle()
+    val categoryRecords by viewModel.categoryRecords.collectAsStateWithLifecycle()
     val soundEnabled by viewModel.soundEnabled.collectAsStateWithLifecycle()
     val levelClearedAdSignal by viewModel.levelClearedAdSignal.collectAsStateWithLifecycle()
     val isRewardedAdReady by adManager.isRewardedAdReady.collectAsStateWithLifecycle()
@@ -210,6 +211,9 @@ private fun WordRushAuthenticatedOrOfflineHost(
     if (session != null) {
         GamePlayScreen(
             session = session,
+            currentUserId = viewModel.currentUserId,
+            playerDisplayName = viewModel.playerDisplayName,
+            categoryRecord = categoryRecords[session.category],
             soundEnabled = soundEnabled,
             levelClearedAdSignal = levelClearedAdSignal,
             isRewardedAdReady = isRewardedAdReady,

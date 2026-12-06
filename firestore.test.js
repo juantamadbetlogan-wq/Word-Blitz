@@ -371,4 +371,50 @@ test("Async Challenge Mode: 2-write flow, participant scoping, and cross-user ta
   );
 });
 
+test("Category records: any player can claim when strictly surpassing highScore, lower score rejected", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  await assertFails(unauthDb.collection("category_records").get());
+
+  // Alice sets initial ANIMALS record
+  await assertSucceeds(
+    aliceDb.collection("category_records").doc("ANIMALS").set({
+      categoryId: "ANIMALS",
+      holderUid: ALICE_UID,
+      holderName: "Alice",
+      highScore: 400,
+      wordsFound: 6,
+      updatedAt: now,
+    })
+  );
+
+  // Bob cannot overwrite with a lower or equal score
+  await assertFails(
+    bobDb.collection("category_records").doc("ANIMALS").update({
+      holderUid: BOB_UID,
+      holderName: "Bob",
+      highScore: 400,
+      wordsFound: 6,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Bob succeeds when strictly surpassing Alice's highScore
+  await assertSucceeds(
+    bobDb.collection("category_records").doc("ANIMALS").update({
+      holderUid: BOB_UID,
+      holderName: "Bob",
+      highScore: 525,
+      wordsFound: 8,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Real-time list succeeds for signed-in users
+  await assertSucceeds(aliceDb.collection("category_records").get());
+});
+
 

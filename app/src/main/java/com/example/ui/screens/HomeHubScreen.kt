@@ -80,7 +80,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import com.example.R
+import com.example.model.CategoryRecord
 import com.example.model.DuelChallenge
 import com.example.model.DuelStatus
 import com.example.model.GameMode
@@ -112,6 +114,7 @@ fun HomeHubScreen(
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
     val selectedLeaderboardMode by viewModel.selectedLeaderboardMode.collectAsStateWithLifecycle()
     val duelChallenges by viewModel.duelChallenges.collectAsStateWithLifecycle()
+    val categoryRecords by viewModel.categoryRecords.collectAsStateWithLifecycle()
     val soundEnabled by viewModel.soundEnabled.collectAsStateWithLifecycle()
     val syncMessage by viewModel.syncMessage.collectAsStateWithLifecycle()
 
@@ -216,6 +219,7 @@ fun HomeHubScreen(
                                     soundEnabled = soundEnabled,
                                     localStats = localStats,
                                     cloudProfile = cloudProfile,
+                                    categoryRecords = categoryRecords,
                                     selectedMode = selectedTimeKillerMode,
                                     selectedCategory = selectedCategory,
                                     modifier = contentModifier
@@ -365,6 +369,7 @@ private fun PlayHubTab(
     soundEnabled: Boolean,
     localStats: LocalPlayerStats,
     cloudProfile: UiState<UserProfile?>,
+    categoryRecords: Map<WordCategory, CategoryRecord>,
     selectedMode: GameMode,
     selectedCategory: WordCategory,
     modifier: Modifier = Modifier
@@ -449,7 +454,17 @@ private fun PlayHubTab(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Real-Time Category High Score Leaders Strip at top of Home
+        CategoryHighScoreTopStrip(
+            selectedCategory = selectedCategory,
+            categoryRecords = categoryRecords,
+            currentUserId = viewModel.currentUserId,
+            onSelectCategory = { viewModel.selectCategory(it) }
+        )
+
+        Spacer(modifier = Modifier.height(14.dp))
 
         // Daily Challenge Hero Card
         Card(
@@ -631,7 +646,10 @@ private fun PlayHubTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Box(
                             modifier = Modifier
                                 .size(38.dp)
@@ -646,19 +664,25 @@ private fun PlayHubTab(
                             )
                         }
                         Spacer(modifier = Modifier.width(12.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Solo Category Mode",
                                 style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = "Unlimited levels • No time limit",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
+
+                    Spacer(modifier = Modifier.width(8.dp))
 
                     Surface(
                         color = EmeraldTertiary.copy(alpha = 0.14f),
@@ -669,7 +693,9 @@ private fun PlayHubTab(
                             style = MaterialTheme.typography.labelMedium,
                             color = EmeraldTertiary,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
                 }
@@ -836,7 +862,7 @@ private fun PlayHubTab(
                 modifier = Modifier.weight(1f)
             )
             MiniStatCard(
-                title = "Words Found",
+                title = "Words",
                 value = "$totalWords",
                 accent = CobaltSecondary,
                 modifier = Modifier.weight(1f)
@@ -847,6 +873,133 @@ private fun PlayHubTab(
                 accent = EmeraldTertiary,
                 modifier = Modifier.weight(1f)
             )
+        }
+    }
+}
+
+@Composable
+private fun CategoryHighScoreTopStrip(
+    selectedCategory: WordCategory,
+    categoryRecords: Map<WordCategory, CategoryRecord>,
+    currentUserId: String?,
+    onSelectCategory: (WordCategory) -> Unit
+) {
+    val selectedRecord = categoryRecords[selectedCategory]
+    val activeRecords = WordCategory.entries.mapNotNull { category ->
+        categoryRecords[category]?.takeIf { it.highScore > 0L }?.let { category to it }
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.55f)),
+        tonalElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_category_records_banner")
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WorkspacePremium,
+                        contentDescription = null,
+                        tint = AmberGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    if (selectedRecord != null && selectedRecord.highScore > 0L) {
+                        val isYou = !currentUserId.isNullOrBlank() && selectedRecord.holderUid == currentUserId
+                        val name = if (isYou) "${selectedRecord.holderName} (You)" else selectedRecord.holderName
+                        Text(
+                            text = "${selectedCategory.displayName} High: $name",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        Text(
+                            text = "${selectedCategory.displayName} High Score: Open",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Surface(
+                    color = if (selectedRecord != null && selectedRecord.highScore > 0L) {
+                        AmberGold.copy(alpha = 0.22f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(
+                        text = if (selectedRecord != null && selectedRecord.highScore > 0L) {
+                            "${selectedRecord.highScore} pts"
+                        } else {
+                            "LIVE"
+                        },
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = if (selectedRecord != null && selectedRecord.highScore > 0L) {
+                            CoralPrimary
+                        } else {
+                            EmeraldTertiary
+                        },
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            if (activeRecords.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    activeRecords.forEach { (cat, record) ->
+                        val isSelected = cat == selectedCategory
+                        val isYou = !currentUserId.isNullOrBlank() && record.holderUid == currentUserId
+                        Surface(
+                            color = if (isSelected) CobaltSecondary else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { onSelectCategory(cat) }
+                        ) {
+                            Text(
+                                text = "${cat.displayName}: ${if (isYou) "You" else record.holderName.substringBefore(" ")} • ${record.highScore}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -865,7 +1018,7 @@ internal fun MiniStatCard(
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
@@ -873,7 +1026,9 @@ internal fun MiniStatCard(
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 20.sp,
-                color = accent
+                color = accent,
+                maxLines = 1,
+                softWrap = false
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
@@ -881,6 +1036,7 @@ internal fun MiniStatCard(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
         }

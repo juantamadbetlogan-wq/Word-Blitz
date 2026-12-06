@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.LocalGameStore
 import com.example.data.WordRushRepository
 import com.example.engine.PuzzleEngine
+import com.example.model.CategoryRecord
 import com.example.model.DuelChallenge
 import com.example.model.DuelStatus
 import com.example.model.GameMode
@@ -74,6 +75,9 @@ data class GameSessionState(
     val feedbackText: String? = null,
     val isFeedbackPositive: Boolean = true,
     val isNewPersonalBest: Boolean = false,
+    val surpassedCategoryRecord: Boolean = false,
+    val surpassedFromHolder: String? = null,
+    val surpassedFromScore: Int = 0,
     val challengeInfo: ChallengeSessionInfo? = null
 ) {
     val foundWordNames: Set<String>
@@ -202,6 +206,26 @@ class WordRushViewModel(
             MutableStateFlow<List<DuelChallenge>>(emptyList()).asStateFlow()
         }
 
+    val categoryRecords: StateFlow<Map<WordCategory, CategoryRecord>> =
+        if (repository != null && !currentUserId.isNullOrBlank()) {
+            repository.observeCategoryRecords()
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Error observing category records", firestoreError ?: error)
+                    emit(emptyMap())
+                }
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.Eagerly,
+                    initialValue = emptyMap()
+                )
+        } else {
+            MutableStateFlow<Map<WordCategory, CategoryRecord>>(emptyMap()).asStateFlow()
+        }
+
     private val _selectedTimeKillerMode = MutableStateFlow(GameMode.TIME_KILLER_45S)
     val selectedTimeKillerMode: StateFlow<GameMode> = _selectedTimeKillerMode.asStateFlow()
 
@@ -220,6 +244,7 @@ class WordRushViewModel(
 
     private var timerJob: Job? = null
     private val notifiedChallengeIds = mutableSetOf<String>()
+    private var lastBroadcastedCategoryHighScore: Int = 0
 
     init {
         viewModelScope.launch {
@@ -293,6 +318,7 @@ class WordRushViewModel(
 
     fun startNewGame(mode: GameMode, category: WordCategory = _selectedCategory.value) {
         timerJob?.cancel()
+        lastBroadcastedCategoryHighScore = 0
         val effectiveCategory = if (mode == GameMode.DAILY_CHALLENGE) WordCategory.ALL else category
         val board = createBoard(mode, effectiveCategory, levelNumber = 1, challengeInfo = null, boardIndex = 0)
         _activeSession.value = GameSessionState(
@@ -320,6 +346,7 @@ class WordRushViewModel(
             return
         }
         timerJob?.cancel()
+        lastBroadcastedCategoryHighScore = 0
         val challengeMode = if (mode == GameMode.TIME_KILLER_2M) GameMode.TIME_KILLER_2M else GameMode.TIME_KILLER_45S
         val boardSeed = abs(System.nanoTime() xor System.currentTimeMillis())
         val challengeInfo = ChallengeSessionInfo(
@@ -355,6 +382,7 @@ class WordRushViewModel(
         val uid = currentUserId ?: return
         if (challenge.id.isBlank() || challenge.opponentId != uid) return
         timerJob?.cancel()
+        lastBroadcastedCategoryHighScore = 0
 
         val challengeMode = challenge.parsedMode
         val category = challenge.parsedCategory
@@ -593,11 +621,13 @@ class WordRushViewModel(
                         isFeedbackPositive = true
                     )
                 }
+                checkAndBroadcastCategoryRecord(current.category, nextScore, nextWordsFoundInRun)
                 timerJob?.cancel()
                 finishRound(timeBonus = current.remainingSeconds * 4)
                 _levelClearedAdSignal.value = _levelClearedAdSignal.value + 1L
             } else {
                 val clearBonus = 150
+                val updatedScore = nextScore + clearBonus
                 val nextLevel = current.levelNumber + 1
                 val nextBoardsCleared = current.boardsCleared + 1
                 val nextBoard = createBoard(
@@ -616,13 +646,14 @@ class WordRushViewModel(
                         boardsCleared = nextBoardsCleared,
                         totalWordsFoundInRun = nextWordsFoundInRun,
                         totalWordsInRun = it.totalWordsInRun + nextBoard.placedWords.size,
-                        score = nextScore + clearBonus,
+                        score = updatedScore,
                         comboStreak = nextStreak,
                         isPausedForAd = true,
                         feedbackText = "Level ${current.levelNumber} cleared! +$clearBonus bonus",
                         isFeedbackPositive = true
                     )
                 }
+                checkAndBroadcastCategoryRecord(current.category, updatedScore, nextWordsFoundInRun)
                 _levelClearedAdSignal.value = _levelClearedAdSignal.value + 1L
             }
         } else {
@@ -636,6 +667,59 @@ class WordRushViewModel(
                     comboStreak = nextStreak,
                     feedbackText = "+$points pts for ${matched.word}$streakSuffix",
                     isFeedbackPositive = true
+                )
+            }
+            checkAndBroadcastCategoryRecord(current.category, nextScore, nextWordsFoundInRun)
+        }
+    }
+
+    private fun checkAndBroadcastCategoryRecord(
+        category: WordCategory,
+        newScore: Int,
+        totalWords: Int
+    ) {
+        if (newScore <= 0) return
+        val existing = categoryRecords.value[category]
+        val existingHigh = (existing?.highScore ?: 0L).toInt()
+        val existingHolder = existing?.holderName
+        val existingHolderUid = existing?.holderUid
+
+        val currentState = _activeSession.value ?: return
+        val justSurpassedAnother = !currentState.surpassedCategoryRecord &&
+            existingHigh > 0 &&
+            newScore > existingHigh &&
+            existingHolderUid != currentUserId
+
+        val claimedNewRecord = newScore > existingHigh
+
+        if (justSurpassedAnother) {
+            soundEffects.playChallengeInvite()
+            _activeSession.update {
+                it?.copy(
+                    surpassedCategoryRecord = true,
+                    surpassedFromHolder = existingHolder,
+                    surpassedFromScore = existingHigh
+                )
+            }
+        } else if (claimedNewRecord && !currentState.surpassedCategoryRecord && existingHigh == 0) {
+            _activeSession.update {
+                it?.copy(surpassedCategoryRecord = true)
+            }
+        }
+
+        if ((claimedNewRecord || existingHolderUid == currentUserId) &&
+            newScore > lastBroadcastedCategoryHighScore &&
+            repository != null &&
+            !currentUserId.isNullOrBlank()
+        ) {
+            lastBroadcastedCategoryHighScore = newScore
+            viewModelScope.launch {
+                repository.claimCategoryHighScore(
+                    category = category,
+                    userId = currentUserId,
+                    displayName = playerDisplayName,
+                    score = newScore,
+                    wordsFound = totalWords
                 )
             }
         }
@@ -689,6 +773,12 @@ class WordRushViewModel(
         }
         soundEffects.playRoundComplete(isWin = isChallengeWin)
 
+        val currentRecord = categoryRecords.value[current.category]
+        val currentHigh = (currentRecord?.highScore ?: 0L).toInt()
+        val finalSurpassed = current.surpassedCategoryRecord ||
+            (timeBonus > 0 && finalScore > currentHigh && currentHigh > 0 && currentRecord?.holderUid != currentUserId) ||
+            (timeBonus > 0 && finalScore > 0 && currentHigh == 0)
+
         _activeSession.value = current.copy(
             score = finalScore,
             timeBonusAwarded = timeBonus,
@@ -696,9 +786,14 @@ class WordRushViewModel(
             isFinished = true,
             hintedCell = null,
             isNewPersonalBest = isNewBest,
+            surpassedCategoryRecord = finalSurpassed,
             feedbackText = if (timeBonus > 0) "Daily Grid Cleared! +$timeBonus speed bonus" else null,
             isFeedbackPositive = true
         )
+
+        if (timeBonus > 0) {
+            checkAndBroadcastCategoryRecord(current.category, finalScore, current.totalWordsFoundInRun)
+        }
 
         // Submit Challenge Result (1 single Firestore write!)
         if (challenge != null && repository != null && !currentUserId.isNullOrBlank()) {

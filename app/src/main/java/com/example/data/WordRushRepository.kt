@@ -493,4 +493,89 @@ class WordRushRepository(
             Result.failure(e)
         }
     }
+
+    fun observeCategoryRecords(): Flow<Map<WordCategory, com.example.model.CategoryRecord>> = flow {
+        val uid = requireUserId()
+        val path = "category_records"
+        emitAll(
+            db.collection("category_records")
+                .limit(16)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        com.example.model.CategoryRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).associateBy { it.parsedCategory }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun claimCategoryHighScore(
+        category: WordCategory,
+        userId: String,
+        displayName: String,
+        score: Int,
+        wordsFound: Int
+    ): Result<Boolean> {
+        if (score <= 0) return Result.success(false)
+        val ref = db.collection("category_records").document(category.id)
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch" }
+            val safeName = sanitizeDisplayName(displayName)
+            val boundedScore = score.coerceIn(1, 1_000_000).toLong()
+            val boundedWords = wordsFound.coerceIn(0, 10_000).toLong()
+
+            val claimed = db.runTransaction { tx ->
+                val snap = tx.get(ref)
+                val payload = mapOf(
+                    "categoryId" to category.id,
+                    "holderUid" to uid,
+                    "holderName" to safeName,
+                    "highScore" to boundedScore,
+                    "wordsFound" to boundedWords,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (!snap.exists()) {
+                    tx.set(ref, payload)
+                    true
+                } else {
+                    val currentHigh = snap.getLong("highScore") ?: 0L
+                    val currentHolder = snap.getString("holderUid")
+                    if (boundedScore > currentHigh || (currentHolder == uid && boundedScore >= currentHigh)) {
+                        tx.update(
+                            ref,
+                            mapOf(
+                                "holderUid" to uid,
+                                "holderName" to safeName,
+                                "highScore" to boundedScore,
+                                "wordsFound" to boundedWords,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }.await()
+            Result.success(claimed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, ref.path)
+            Result.failure(e)
+        }
+    }
 }

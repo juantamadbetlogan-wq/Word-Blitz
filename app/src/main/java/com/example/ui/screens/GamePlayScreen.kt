@@ -79,9 +79,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material.icons.rounded.WorkspacePremium
+import com.example.model.CategoryRecord
 import com.example.model.GameMode
 import com.example.model.GridCell
 import com.example.model.PlacedWord
+import com.example.model.WordCategory
 import com.example.model.WordSearchBoard
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CobaltSecondary
@@ -110,6 +114,9 @@ internal val WordPillPalette = listOf(
 @Composable
 fun GamePlayScreen(
     session: GameSessionState,
+    currentUserId: String?,
+    playerDisplayName: String,
+    categoryRecord: CategoryRecord?,
     soundEnabled: Boolean,
     levelClearedAdSignal: Long,
     isRewardedAdReady: Boolean,
@@ -151,6 +158,7 @@ fun GamePlayScreen(
         if (session.isFinished) {
             RoundSummaryContent(
                 session = session,
+                categoryRecord = categoryRecord,
                 onPlayAgain = { onPlayAgain(session.mode) },
                 onBackToHub = onExitToHub,
                 modifier = Modifier
@@ -161,6 +169,9 @@ fun GamePlayScreen(
         } else {
             ActiveWordSearchContent(
                 session = session,
+                currentUserId = currentUserId,
+                playerDisplayName = playerDisplayName,
+                categoryRecord = categoryRecord,
                 soundEnabled = soundEnabled,
                 isRewardedAdReady = isRewardedAdReady,
                 onToggleSound = onToggleSound,
@@ -183,6 +194,9 @@ fun GamePlayScreen(
 @Composable
 private fun ActiveWordSearchContent(
     session: GameSessionState,
+    currentUserId: String?,
+    playerDisplayName: String,
+    categoryRecord: CategoryRecord?,
     soundEnabled: Boolean,
     isRewardedAdReady: Boolean,
     onToggleSound: () -> Unit,
@@ -217,22 +231,38 @@ private fun ActiveWordSearchContent(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Top HUD bar
+        // Top HUD bar — sized with softWrap = false so score & timer never squish on narrow screens
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 if (session.isUntimed) {
                     FilledTonalButton(
                         onClick = onFinishEarly,
                         shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier
                             .height(36.dp)
                             .testTag("end_round_button")
                     ) {
-                        Text("Save & Exit", style = MaterialTheme.typography.labelLarge)
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Save",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 } else {
                     IconButton(
@@ -258,58 +288,67 @@ private fun ActiveWordSearchContent(
                 }
             }
 
-            if (session.isUntimed) {
-                Surface(
-                    color = EmeraldTertiary.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, EmeraldTertiary.copy(alpha = 0.45f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                if (session.isUntimed) {
+                    Surface(
+                        color = EmeraldTertiary.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, EmeraldTertiary.copy(alpha = 0.45f))
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AllInclusive,
-                            contentDescription = "Untimed Solo Level",
-                            tint = EmeraldTertiary,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "LV ${session.levelNumber} • $timeText",
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            color = EmeraldTertiary,
-                            modifier = Modifier.testTag("countdown_timer_text")
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AllInclusive,
+                                contentDescription = "Untimed Solo Level",
+                                tint = EmeraldTertiary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "LV ${session.levelNumber} • $timeText",
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = EmeraldTertiary,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.testTag("countdown_timer_text")
+                            )
+                        }
                     }
-                }
-            } else {
-                Surface(
-                    color = if (isUrgent) CoralPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(50),
-                    border = if (isUrgent) BorderStroke(1.5.dp, CoralPrimary) else null
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                } else {
+                    Surface(
+                        color = if (isUrgent) CoralPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(50),
+                        border = if (isUrgent) BorderStroke(1.5.dp, CoralPrimary) else null
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Timer,
-                            contentDescription = "Time remaining",
-                            tint = timerColor,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = timeText,
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp,
-                            color = timerColor,
-                            modifier = Modifier.testTag("countdown_timer_text")
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Timer,
+                                contentDescription = "Time remaining",
+                                tint = timerColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = timeText,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = timerColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.testTag("countdown_timer_text")
+                            )
+                        }
                     }
                 }
             }
@@ -322,14 +361,30 @@ private fun ActiveWordSearchContent(
                     text = "${session.score} pts",
                     fontFamily = JetBrainsMonoFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
+                    fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
                         .testTag("score_hud_text")
                 )
             }
         }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Real-Time Category High Score Leader Banner (updates live via Firestore!)
+        CategoryHighScoreTopBanner(
+            category = session.category,
+            currentScore = session.score,
+            currentUserId = currentUserId,
+            playerDisplayName = playerDisplayName,
+            categoryRecord = categoryRecord,
+            surpassedCategoryRecord = session.surpassedCategoryRecord,
+            surpassedFromHolder = session.surpassedFromHolder,
+            surpassedFromScore = session.surpassedFromScore
+        )
 
         // Async Challenge Target Bar (0 Firestore writes during gameplay!)
         session.challengeInfo?.let { challenge ->
@@ -560,6 +615,155 @@ private fun ActiveWordSearchContent(
         )
 
         Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun CategoryHighScoreTopBanner(
+    category: WordCategory,
+    currentScore: Int,
+    currentUserId: String?,
+    playerDisplayName: String,
+    categoryRecord: CategoryRecord?,
+    surpassedCategoryRecord: Boolean,
+    surpassedFromHolder: String?,
+    surpassedFromScore: Int
+) {
+    val cloudScore = (categoryRecord?.highScore ?: 0L).toInt()
+    val isHolderSelf = !currentUserId.isNullOrBlank() && categoryRecord?.holderUid == currentUserId
+    val isSurpassedOrLeadingNow = surpassedCategoryRecord ||
+        (currentScore > 0 && currentScore > cloudScore) ||
+        (isHolderSelf && currentScore > 0 && currentScore >= cloudScore)
+
+    val containerColor = if (isSurpassedOrLeadingNow) {
+        AmberGold.copy(alpha = 0.20f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+    }
+    val borderColor = if (isSurpassedOrLeadingNow) {
+        AmberGold
+    } else {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+    }
+
+    Surface(
+        color = containerColor,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("category_high_score_banner")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WorkspacePremium,
+                    contentDescription = null,
+                    tint = if (isSurpassedOrLeadingNow) CoralPrimary else AmberGold,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    when {
+                        isSurpassedOrLeadingNow -> {
+                            val leaderName = playerDisplayName.substringBefore(" ")
+                            val topPoints = maxOf(currentScore, cloudScore)
+                            Text(
+                                text = if (!surpassedFromHolder.isNullOrBlank()) {
+                                    "$leaderName passed ${surpassedFromHolder.substringBefore(" ")} ($surpassedFromScore)!"
+                                } else {
+                                    "NEW ${category.displayName} Leader: $leaderName"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Live ${category.displayName} High Score",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldTertiary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                        categoryRecord != null && cloudScore > 0 -> {
+                            val holderLabel = if (isHolderSelf) {
+                                "${categoryRecord.holderName} (You)"
+                            } else {
+                                categoryRecord.holderName
+                            }
+                            Text(
+                                text = "${category.displayName} High: $holderLabel",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (currentScore > 0) {
+                                    val needed = (cloudScore - currentScore + 1).coerceAtLeast(1)
+                                    "$needed pts to surpass"
+                                } else {
+                                    "Real-time category record"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = "${category.displayName} High Score: Unclaimed",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Score points to claim #1 in ${category.displayName}!",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            val displayScore = when {
+                isSurpassedOrLeadingNow -> maxOf(currentScore, cloudScore)
+                cloudScore > 0 -> cloudScore
+                else -> currentScore
+            }
+            Surface(
+                color = if (isSurpassedOrLeadingNow) CoralPrimary else CobaltSecondary.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(50)
+            ) {
+                Text(
+                    text = "$displayScore pts",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    color = if (isSurpassedOrLeadingNow) Color.White else CobaltSecondary,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                )
+            }
+        }
     }
 }
 
@@ -918,6 +1122,7 @@ private fun extractLine(start: GridCell, end: GridCell): List<GridCell> {
 @Composable
 private fun RoundSummaryContent(
     session: GameSessionState,
+    categoryRecord: CategoryRecord?,
     onPlayAgain: () -> Unit,
     onBackToHub: () -> Unit,
     modifier: Modifier = Modifier
@@ -962,6 +1167,22 @@ private fun RoundSummaryContent(
 
         Spacer(modifier = Modifier.height(14.dp))
 
+        if (session.surpassedCategoryRecord) {
+            Surface(
+                color = AmberGold,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.padding(bottom = 6.dp)
+            ) {
+                Text(
+                    text = "NEW ${session.category.displayName.uppercase()} RECORD!",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color(0xFF1E1B18),
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+                )
+            }
+        }
+
         if (session.isNewPersonalBest) {
             Surface(
                 color = EmeraldTertiary,
@@ -976,6 +1197,15 @@ private fun RoundSummaryContent(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
                 )
             }
+        }
+
+        if (!session.surpassedCategoryRecord && categoryRecord != null && categoryRecord.highScore > 0) {
+            Text(
+                text = "${session.category.displayName} Record: ${categoryRecord.holderName} (${categoryRecord.highScore} pts)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 6.dp)
+            )
         }
 
         Text(

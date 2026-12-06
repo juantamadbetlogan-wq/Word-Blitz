@@ -134,6 +134,21 @@ data class LeaderboardEntry(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class CategoryRecord(
+    @DocumentId val id: String = "",
+    val categoryId: String = WordCategory.ALL.id,
+    val holderUid: String = "",
+    val holderName: String = "Player",
+    val highScore: Long = 0L,
+    val wordsFound: Long = 0L,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val parsedCategory: WordCategory
+        get() = WordCategory.fromId(categoryId)
+}
+
 data class LocalRunRecord(
     val runId: String,
     val mode: GameMode,

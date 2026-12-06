@@ -245,6 +245,20 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CategoryRecord": {
+      "title": "CategoryRecord",
+      "description": "Real-time highest score record holder per word category.",
+      "type": "object",
+      "properties": {
+        "categoryId": { "type": "string" },
+        "holderUid": { "type": "string" },
+        "holderName": { "type": "string" },
+        "highScore": { "type": "integer" },
+        "wordsFound": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["categoryId", "holderUid", "holderName", "highScore", "wordsFound", "updatedAt"]
     }
   },
   "firestore": {
@@ -263,6 +277,10 @@
     "/duel_challenges/{challengeId}": {
       "schema": { "$ref": "#/entities/DuelChallenge" },
       "description": "Real-time 1v1 challenge sessions scoped exclusively to the two participating players."
+    },
+    "/category_records/{categoryId}": {
+      "schema": { "$ref": "#/entities/CategoryRecord" },
+      "description": "Real-time high score leader per word category."
     }
   }
 }

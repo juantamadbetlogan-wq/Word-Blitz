@@ -31,6 +31,19 @@ service cloud.firestore {
       return status is string && status in ['PENDING', 'ACTIVE', 'COMPLETED', 'DECLINED', 'CANCELLED'];
     }
 
+    function isValidCategoryId(catId) {
+      return catId is string && catId in ['ALL', 'ANIMALS', 'GEOGRAPHY', 'SPACE', 'FOOD', 'SPORTS', 'SCIENCE', 'MUSIC'];
+    }
+
+    function isValidCategoryRecord(data) {
+      return isValidCategoryId(data.categoryId) &&
+             data.holderUid is string && data.holderUid == request.auth.uid &&
+             data.holderName is string && data.holderName.size() >= 1 && data.holderName.size() <= 50 &&
+             data.highScore is int && data.highScore >= 1 && data.highScore <= 1000000 &&
+             data.wordsFound is int && data.wordsFound >= 0 && data.wordsFound <= 10000 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     function isValidUserProfile(data) {
       return data.userId is string &&
              data.userId == request.auth.uid &&
@@ -268,6 +281,35 @@ service cloud.firestore {
                        isValidId(challengeId) &&
                        request.auth.uid == existing().challengerId &&
                        existing().status != 'ACTIVE';
+    }
+
+    match /category_records/{categoryId} {
+      allow get, list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+                       isValidCategoryId(categoryId) &&
+                       incoming().categoryId == categoryId &&
+                       incoming().keys().hasAll([
+                         'categoryId', 'holderUid', 'holderName', 'highScore', 'wordsFound', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'categoryId', 'holderUid', 'holderName', 'highScore', 'wordsFound', 'updatedAt'
+                       ]) &&
+                       isValidCategoryRecord(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidCategoryId(categoryId) &&
+                       incoming().categoryId == existing().categoryId &&
+                       isValidCategoryRecord(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'holderUid', 'holderName', 'highScore', 'wordsFound', 'updatedAt'
+                       ]) &&
+                       (
+                         incoming().highScore > existing().highScore ||
+                         (incoming().holderUid == existing().holderUid && incoming().highScore >= existing().highScore)
+                       );
+
+      allow delete: if false;
     }
   }
 }
