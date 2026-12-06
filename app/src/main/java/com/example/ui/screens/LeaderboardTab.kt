@@ -23,7 +23,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -34,6 +37,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.auth.GoogleSignInButton
+import com.example.model.ChallengeTaskTier
 import com.example.model.DuelChallenge
 import com.example.model.DuelStatus
 import com.example.model.GameMode
@@ -62,6 +67,7 @@ import com.example.model.LeaderboardEntry
 import com.example.model.LocalPlayerStats
 import com.example.model.UiState
 import com.example.model.WordCategory
+import com.example.ui.components.PlayerAvatar
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CobaltSecondary
 import com.example.ui.theme.CoralPrimary
@@ -161,6 +167,10 @@ fun LeaderboardTab(
             }
         }
 
+        Spacer(modifier = Modifier.height(8.dp))
+
+        LeaderboardChallengeTaskBanner(challengesCount = localStats.challengesCount)
+
         val completedChallenges = duelChallenges
             .filter { it.parsedStatus == DuelStatus.COMPLETED }
             .take(2)
@@ -244,9 +254,11 @@ fun LeaderboardTab(
                     ) {
                         itemsIndexed(entries, key = { _, item -> item.id }) { index, entry ->
                             val isMe = entry.userId == viewModel.currentUserId
+                            val resolvedAvatar = if (isMe) localStats.avatarId else entry.avatarId
                             LeaderboardRow(
                                 rank = index + 1,
                                 entry = entry,
+                                avatarId = resolvedAvatar,
                                 isCurrentUser = isMe,
                                 canChallenge = isOnline && !isMe,
                                 onChallengeClick = {
@@ -265,7 +277,7 @@ fun LeaderboardTab(
                             text = {
                                 Column {
                                     Text(
-                                        text = "Play your round first to set a target score on a shared board seed. ${target.displayName} will play the exact same boards next!",
+                                        text = "Play your round first to set a target score on a shared board seed. Counts toward your 3 / 5 / 8 Challenge Tasks!",
                                         style = MaterialTheme.typography.bodyMedium
                                     )
                                     Spacer(modifier = Modifier.height(12.dp))
@@ -280,9 +292,23 @@ fun LeaderboardTab(
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         WordCategory.entries.forEach { cat ->
+                                            val unlocked = cat.isUnlocked(
+                                                localStats.challengesCount,
+                                                localStats.unlockedCategories
+                                            )
                                             FilterChip(
                                                 selected = dialogCategory == cat,
+                                                enabled = unlocked,
                                                 onClick = { dialogCategory = cat },
+                                                leadingIcon = if (!unlocked) {
+                                                    {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Lock,
+                                                            contentDescription = "Locked",
+                                                            modifier = Modifier.size(13.dp)
+                                                        )
+                                                    }
+                                                } else null,
                                                 label = { Text(cat.displayName, fontSize = 12.sp) }
                                             )
                                         }
@@ -401,9 +427,78 @@ private fun CompletedChallengesStrip(
 }
 
 @Composable
+private fun LeaderboardChallengeTaskBanner(challengesCount: Int) {
+    val nextTier = ChallengeTaskTier.entries.firstOrNull { challengesCount < it.targetChallenges }
+    val progress = (challengesCount.toFloat() / 8f).coerceIn(0f, 1f)
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, EmeraldTertiary.copy(alpha = 0.45f)),
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("leaderboard_challenge_tasks_banner")
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (nextTier == null) Icons.Rounded.CheckCircle else Icons.Rounded.WorkspacePremium,
+                        contentDescription = null,
+                        tint = if (nextTier == null) EmeraldTertiary else AmberGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (nextTier != null) {
+                            val remaining = nextTier.targetChallenges - challengesCount
+                            "Challenge $remaining more player(s): ${nextTier.rewardSummary}"
+                        } else {
+                            "All Challenge Tasks Complete (8/8)!"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "$challengesCount/8",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    color = EmeraldTertiary
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                color = EmeraldTertiary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
 private fun LeaderboardRow(
     rank: Int,
     entry: LeaderboardEntry,
+    avatarId: String,
     isCurrentUser: Boolean,
     canChallenge: Boolean,
     onChallengeClick: () -> Unit
@@ -422,12 +517,12 @@ private fun LeaderboardRow(
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(30.dp)
                     .clip(CircleShape)
                     .background(rankColor),
                 contentAlignment = Alignment.Center
@@ -436,10 +531,18 @@ private fun LeaderboardRow(
                     text = "#$rank",
                     fontFamily = JetBrainsMonoFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     color = if (rank <= 3) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Spacer(modifier = Modifier.width(8.dp))
+            PlayerAvatar(
+                avatarId = avatarId,
+                contentDescription = "${entry.displayName} avatar",
+                size = 42.dp,
+                borderColor = if (rank == 1) AmberGold else CobaltSecondary.copy(alpha = 0.35f),
+                borderWidth = if (rank == 1) 2.dp else 1.5.dp
+            )
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(

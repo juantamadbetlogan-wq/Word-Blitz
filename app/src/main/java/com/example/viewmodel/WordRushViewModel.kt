@@ -1,5 +1,7 @@
 package com.example.viewmodel
 
+import android.content.Context
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -21,6 +23,7 @@ import com.example.model.UserProfile
 import com.example.model.WordCategory
 import com.example.model.WordSearchBoard
 import com.example.model.defaultHintsForMode
+import com.example.util.AvatarCatalog
 import com.example.util.BackgroundMusicPlayer
 import com.example.util.SoundEffects
 import com.example.util.VoiceCoach
@@ -94,6 +97,7 @@ data class GameSessionState(
     val lastEffectKind: GameplayEffectKind = GameplayEffectKind.NONE,
     val lastPraiseText: String? = null,
     val lastPointsDelta: Int = 0,
+    val coinsEarnedInSession: Int = 0,
     val challengeInfo: ChallengeSessionInfo? = null
 ) {
     val foundWordNames: Set<String>
@@ -307,6 +311,17 @@ class WordRushViewModel(
                 }
             }
             viewModelScope.launch {
+                cloudProfile.collect { state ->
+                    val profile = (state as? UiState.Success)?.data ?: return@collect
+                    localGameStore.hydrateFromCloudIfFresh(
+                        cloudAvatarId = profile.avatarId,
+                        cloudCoins = profile.coins.toInt(),
+                        cloudChallengesCount = profile.challengesCount.toInt(),
+                        cloudUnlocked = profile.unlockedCategories.toSet()
+                    )
+                }
+            }
+            viewModelScope.launch {
                 duelChallenges.collect { challenges ->
                     challenges
                         .filter { it.opponentId == currentUserId && it.parsedStatus == DuelStatus.PENDING }
@@ -357,8 +372,85 @@ class WordRushViewModel(
         }
     }
 
+    fun isCategoryUnlocked(category: WordCategory): Boolean {
+        val stats = localStats.value
+        return category.isUnlocked(stats.challengesCount, stats.unlockedCategories)
+    }
+
     fun selectCategory(category: WordCategory) {
-        _selectedCategory.value = category
+        if (isCategoryUnlocked(category)) {
+            _selectedCategory.value = category
+        }
+    }
+
+    fun unlockCategoryWithCoins(category: WordCategory) {
+        viewModelScope.launch {
+            val (unlocked, updatedStats) = localGameStore.unlockCategoryWithCoins(category)
+            if (unlocked) {
+                soundEffects.playBoardCleared()
+                _selectedCategory.value = category
+                _syncMessage.value = "${category.displayName} unlocked!"
+                if (repository != null && !currentUserId.isNullOrBlank()) {
+                    repository.syncProgressionToCloud(
+                        userId = currentUserId,
+                        avatarId = updatedStats.avatarId,
+                        coins = updatedStats.coins,
+                        challengesCount = updatedStats.challengesCount,
+                        unlockedCategories = updatedStats.unlockedCategories
+                    )
+                }
+            } else {
+                soundEffects.playInvalidSwipe()
+                _syncMessage.value = "Need ${category.unlockCostCoins} coins (or challenge ${category.requiredChallenges} players)!"
+            }
+        }
+    }
+
+    fun grantRewardedAdCoins(amount: Int = 50) {
+        viewModelScope.launch {
+            val updated = localGameStore.addCoins(amount)
+            soundEffects.playBoardCleared()
+            _syncMessage.value = "Ad Reward: +$amount Coins earned!"
+            if (repository != null && !currentUserId.isNullOrBlank()) {
+                repository.syncProgressionToCloud(
+                    userId = currentUserId,
+                    avatarId = updated.avatarId,
+                    coins = updated.coins,
+                    challengesCount = updated.challengesCount,
+                    unlockedCategories = updated.unlockedCategories
+                )
+            }
+        }
+    }
+
+    fun selectPresetAvatar(presetId: String) {
+        val safeAvatar = AvatarCatalog.sanitizeAvatarId(presetId)
+        viewModelScope.launch {
+            localGameStore.setAvatarId(safeAvatar)
+            soundEffects.playHint()
+            _syncMessage.value = "Avatar updated!"
+            if (repository != null && !currentUserId.isNullOrBlank()) {
+                repository.updateUserAvatarAcrossLeaderboard(currentUserId, safeAvatar, todayDate)
+            }
+        }
+    }
+
+    fun setCustomGalleryAvatar(context: Context, uri: Uri) {
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val encoded = AvatarCatalog.encodeGalleryUriToAvatarId(appContext, uri)
+            if (encoded == null) {
+                soundEffects.playInvalidSwipe()
+                _syncMessage.value = "Could not load selected image."
+                return@launch
+            }
+            localGameStore.setAvatarId(encoded)
+            soundEffects.playBoardCleared()
+            _syncMessage.value = "Custom photo saved for Leaderboard!"
+            if (repository != null && !currentUserId.isNullOrBlank()) {
+                repository.updateUserAvatarAcrossLeaderboard(currentUserId, encoded, todayDate)
+            }
+        }
     }
 
     fun selectLeaderboardMode(mode: GameMode) {
@@ -374,7 +466,11 @@ class WordRushViewModel(
     fun startNewGame(mode: GameMode, category: WordCategory = _selectedCategory.value) {
         timerJob?.cancel()
         lastBroadcastedCategoryHighScore = 0
-        val effectiveCategory = if (mode == GameMode.DAILY_CHALLENGE) WordCategory.ALL else category
+        val effectiveCategory = when {
+            mode == GameMode.DAILY_CHALLENGE -> WordCategory.ALL
+            isCategoryUnlocked(category) -> category
+            else -> WordCategory.ALL
+        }
         val board = createBoard(mode, effectiveCategory, levelNumber = 1, challengeInfo = null, boardIndex = 0)
         _activeSession.value = GameSessionState(
             mode = mode,
@@ -400,6 +496,7 @@ class WordRushViewModel(
         if (currentUserId.isNullOrBlank() || opponent.userId.isBlank() || opponent.userId == currentUserId) {
             return
         }
+        val effectiveCategory = if (isCategoryUnlocked(category)) category else WordCategory.ALL
         timerJob?.cancel()
         lastBroadcastedCategoryHighScore = 0
         val challengeMode = if (mode == GameMode.TIME_KILLER_2M) GameMode.TIME_KILLER_2M else GameMode.TIME_KILLER_45S
@@ -413,14 +510,14 @@ class WordRushViewModel(
         )
         val board = puzzleEngine.generateChallengeBoard(
             mode = challengeMode,
-            category = category,
+            category = effectiveCategory,
             boardSeed = boardSeed,
             boardIndex = 0
         )
         soundEffects.playBoardCleared()
         _activeSession.value = GameSessionState(
             mode = challengeMode,
-            category = category,
+            category = effectiveCategory,
             board = board,
             hintsRemaining = defaultHintsForMode(challengeMode),
             levelNumber = 1,
@@ -503,25 +600,34 @@ class WordRushViewModel(
                 boardIndex = boardIndex
             )
         }
+        val statsSnapshot = localStats.value
+        val availableTopics = WordCategory.unlockedTopics(
+            challengesCount = statsSnapshot.challengesCount,
+            unlockedCategoryIds = statsSnapshot.unlockedCategories
+        )
         return when (mode) {
             GameMode.TIME_KILLER_45S -> puzzleEngine.generateTimeKillerBoard(
                 gridSize = 8,
                 wordCount = 6,
-                category = category
+                category = category,
+                availableTopics = availableTopics
             )
             GameMode.TIME_KILLER_2M -> puzzleEngine.generateTimeKillerBoard(
                 gridSize = 9,
                 wordCount = 8,
-                category = category
+                category = category,
+                availableTopics = availableTopics
             )
             GameMode.TIME_KILLER_5M -> puzzleEngine.generateTimeKillerBoard(
                 gridSize = 10,
                 wordCount = 10,
-                category = category
+                category = category,
+                availableTopics = availableTopics
             )
             GameMode.SOLO_CATEGORY -> puzzleEngine.generateSoloBoard(
                 category = category,
-                levelNumber = levelNumber
+                levelNumber = levelNumber,
+                availableTopics = availableTopics
             )
             GameMode.DAILY_CHALLENGE -> puzzleEngine.generateDailyBoard(todayDate)
         }
@@ -665,8 +771,10 @@ class WordRushViewModel(
         if (clearedBoard) {
             soundEffects.playBoardCleared()
             val clearPhrase = voiceCoach?.speakBoardCleared() ?: "Level Cleared!"
+            val clearCoins = if (current.mode == GameMode.DAILY_CHALLENGE) 35 else 25
             viewModelScope.launch {
                 localGameStore.incrementCategoryClear(current.board.category)
+                localGameStore.addCoins(clearCoins)
             }
 
             if (current.mode == GameMode.DAILY_CHALLENGE) {
@@ -678,12 +786,13 @@ class WordRushViewModel(
                         totalWordsFoundInRun = nextWordsFoundInRun,
                         score = nextScore,
                         comboStreak = nextStreak,
-                        feedbackText = "+$points pts for ${matched.word}!",
+                        feedbackText = "+$points pts & +$clearCoins coins!",
                         isFeedbackPositive = true,
                         effectEventId = it.effectEventId + 1L,
                         lastEffectKind = GameplayEffectKind.BOARD_CLEARED,
                         lastPraiseText = clearPhrase,
-                        lastPointsDelta = points
+                        lastPointsDelta = points,
+                        coinsEarnedInSession = it.coinsEarnedInSession + clearCoins
                     )
                 }
                 checkAndBroadcastCategoryRecord(current.category, nextScore, nextWordsFoundInRun)
@@ -714,12 +823,13 @@ class WordRushViewModel(
                         score = updatedScore,
                         comboStreak = nextStreak,
                         isPausedForAd = true,
-                        feedbackText = "Level ${current.levelNumber} cleared! +$clearBonus bonus",
+                        feedbackText = "Level ${current.levelNumber} cleared! +$clearBonus pts • +$clearCoins coins",
                         isFeedbackPositive = true,
                         effectEventId = it.effectEventId + 1L,
                         lastEffectKind = GameplayEffectKind.BOARD_CLEARED,
                         lastPraiseText = "Level ${current.levelNumber} Cleared!",
-                        lastPointsDelta = points + clearBonus
+                        lastPointsDelta = points + clearBonus,
+                        coinsEarnedInSession = it.coinsEarnedInSession + clearCoins
                     )
                 }
                 checkAndBroadcastCategoryRecord(current.category, updatedScore, nextWordsFoundInRun)
@@ -865,6 +975,10 @@ class WordRushViewModel(
             (timeBonus > 0 && finalScore > currentHigh && currentHigh > 0 && currentRecord?.holderUid != currentUserId) ||
             (timeBonus > 0 && finalScore > 0 && currentHigh == 0)
 
+        val wordCoins = (current.totalWordsFoundInRun * 2).coerceAtLeast(if (current.totalWordsFoundInRun > 0) 5 else 0)
+        val recordCoins = if (isNewBest || finalSurpassed) 20 else 0
+        val endRoundCoins = wordCoins + recordCoins
+
         _activeSession.value = current.copy(
             score = finalScore,
             timeBonusAwarded = timeBonus,
@@ -873,15 +987,31 @@ class WordRushViewModel(
             hintedCell = null,
             isNewPersonalBest = isNewBest,
             surpassedCategoryRecord = finalSurpassed,
+            coinsEarnedInSession = current.coinsEarnedInSession + endRoundCoins,
             feedbackText = if (timeBonus > 0) "Daily Grid Cleared! +$timeBonus speed bonus" else null,
             isFeedbackPositive = true
         )
+
+        if (endRoundCoins > 0) {
+            viewModelScope.launch {
+                val updated = localGameStore.addCoins(endRoundCoins)
+                if (repository != null && !currentUserId.isNullOrBlank()) {
+                    repository.syncProgressionToCloud(
+                        userId = currentUserId,
+                        avatarId = updated.avatarId,
+                        coins = updated.coins,
+                        challengesCount = updated.challengesCount,
+                        unlockedCategories = updated.unlockedCategories
+                    )
+                }
+            }
+        }
 
         if (timeBonus > 0) {
             checkAndBroadcastCategoryRecord(current.category, finalScore, current.totalWordsFoundInRun)
         }
 
-        // Submit Challenge Result (1 single Firestore write!)
+        // Submit Challenge Result (1 single Firestore write!) and progress 3/5/8 Challenge Tasks
         if (challenge != null && repository != null && !currentUserId.isNullOrBlank()) {
             viewModelScope.launch {
                 if (challenge.isChallenger) {
@@ -898,7 +1028,23 @@ class WordRushViewModel(
                         boardsCleared = current.boardsCleared
                     )
                     if (res.isSuccess) {
-                        _syncMessage.value = "Challenge sent to ${challenge.opponentName} ($finalScore pts)!"
+                        val (milestone, updatedStats) = localGameStore.recordChallengeCompleted()
+                        repository.syncProgressionToCloud(
+                            userId = currentUserId,
+                            avatarId = updatedStats.avatarId,
+                            coins = updatedStats.coins,
+                            challengesCount = updatedStats.challengesCount,
+                            unlockedCategories = updatedStats.unlockedCategories
+                        )
+                        if (milestone.completedTiers.isNotEmpty()) {
+                            soundEffects.playChallengeInvite()
+                            val unlockedNames = milestone.unlockedCategories.joinToString(" & ") { it.displayName }
+                            _syncMessage.value =
+                                "Task Complete (${milestone.newChallengesCount} challenges)! Unlocked $unlockedNames + ${milestone.bonusCoinsAwarded} coins!"
+                        } else {
+                            _syncMessage.value =
+                                "Challenge sent to ${challenge.opponentName} (${milestone.newChallengesCount} total challenges)!"
+                        }
                     }
                 } else if (!challenge.challengeId.isNullOrBlank()) {
                     val res = repository.completeReceivedChallenge(
@@ -967,7 +1113,8 @@ class WordRushViewModel(
             localGameStore.recordRunLocally(record, queueForCloudSync = shouldQueueForCloud)
 
             if (repository != null && !currentUserId.isNullOrBlank()) {
-                val result = repository.submitCompletedRun(currentUserId, playerDisplayName, record)
+                val avatarId = localStats.value.avatarId
+                val result = repository.submitCompletedRun(currentUserId, playerDisplayName, record, avatarId)
                 if (result.isFailure) {
                     localGameStore.recordRunLocally(record, queueForCloudSync = true)
                     _syncMessage.value = "Saved offline — will sync when online."
@@ -990,7 +1137,7 @@ class WordRushViewModel(
 
         val syncedIds = mutableSetOf<String>()
         for (pending in stats.pendingSyncRuns) {
-            val result = repo.submitCompletedRun(uid, playerDisplayName, pending)
+            val result = repo.submitCompletedRun(uid, playerDisplayName, pending, stats.avatarId)
             if (result.isSuccess) {
                 syncedIds.add(pending.runId)
             }

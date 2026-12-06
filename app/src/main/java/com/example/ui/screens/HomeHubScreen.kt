@@ -35,14 +35,19 @@ import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Leaderboard
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.MusicOff
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -51,6 +56,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -67,6 +73,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -82,9 +89,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.material.icons.rounded.WorkspacePremium
 import com.example.R
 import com.example.model.CategoryRecord
+import com.example.model.ChallengeTaskTier
 import com.example.model.DuelChallenge
 import com.example.model.DuelStatus
 import com.example.model.GameMode
@@ -92,6 +99,7 @@ import com.example.model.LocalPlayerStats
 import com.example.model.UiState
 import com.example.model.UserProfile
 import com.example.model.WordCategory
+import com.example.ui.components.PlayerAvatar
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CobaltSecondary
 import com.example.ui.theme.CoralPrimary
@@ -104,6 +112,8 @@ import com.example.viewmodel.WordRushViewModel
 fun HomeHubScreen(
     viewModel: WordRushViewModel,
     isSignedIn: Boolean,
+    isRewardedAdReady: Boolean = false,
+    onWatchCoinsAd: () -> Unit = {},
     onRequestSignInFromGuest: () -> Unit,
     onSignedOut: () -> Unit
 ) {
@@ -219,6 +229,7 @@ fun HomeHubScreen(
                                     viewModel = viewModel,
                                     isOnline = isOnline,
                                     isSignedIn = isSignedIn,
+                                    isRewardedAdReady = isRewardedAdReady,
                                     soundEnabled = soundEnabled,
                                     musicEnabled = musicEnabled,
                                     localStats = localStats,
@@ -226,6 +237,9 @@ fun HomeHubScreen(
                                     categoryRecords = categoryRecords,
                                     selectedMode = selectedTimeKillerMode,
                                     selectedCategory = selectedCategory,
+                                    onWatchCoinsAd = onWatchCoinsAd,
+                                    onOpenLeaderboardForChallenges = { selectedTab = 1 },
+                                    onOpenProfileForAvatar = { selectedTab = 2 },
                                     modifier = contentModifier
                                 )
                                 1 -> LeaderboardTab(
@@ -244,8 +258,11 @@ fun HomeHubScreen(
                                     viewModel = viewModel,
                                     isOnline = isOnline,
                                     isSignedIn = isSignedIn,
+                                    isRewardedAdReady = isRewardedAdReady,
                                     localStats = localStats,
                                     cloudProfile = cloudProfile,
+                                    onWatchCoinsAd = onWatchCoinsAd,
+                                    onOpenLeaderboardForChallenges = { selectedTab = 1 },
                                     onRequestSignInFromGuest = onRequestSignInFromGuest,
                                     onSignedOut = onSignedOut,
                                     modifier = contentModifier
@@ -370,6 +387,7 @@ private fun PlayHubTab(
     viewModel: WordRushViewModel,
     isOnline: Boolean,
     isSignedIn: Boolean,
+    isRewardedAdReady: Boolean,
     soundEnabled: Boolean,
     musicEnabled: Boolean,
     localStats: LocalPlayerStats,
@@ -377,6 +395,9 @@ private fun PlayHubTab(
     categoryRecords: Map<WordCategory, CategoryRecord>,
     selectedMode: GameMode,
     selectedCategory: WordCategory,
+    onWatchCoinsAd: () -> Unit,
+    onOpenLeaderboardForChallenges: () -> Unit,
+    onOpenProfileForAvatar: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val profileData = (cloudProfile as? UiState.Success)?.data
@@ -397,45 +418,102 @@ private fun PlayHubTab(
         localStats.categoryClears[selectedCategory.id] ?: 0
     }
 
+    var categoryToUnlock by remember { mutableStateOf<WordCategory?>(null) }
+
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 18.dp)
     ) {
-        // Header Row
+        // Header Row with Avatar, Title, Coin Wallet, and Audio/Help controls
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.displayMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = if (isOnline && isSignedIn) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
-                        contentDescription = null,
-                        tint = if (isOnline && isSignedIn) EmeraldTertiary else AmberGold,
-                        modifier = Modifier.size(15.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { onOpenProfileForAvatar() }
+                        .testTag("home_avatar_button")
+                ) {
+                    PlayerAvatar(
+                        avatarId = localStats.avatarId,
+                        contentDescription = "Your profile avatar",
+                        size = 44.dp,
+                        borderColor = CobaltSecondary.copy(alpha = 0.55f),
+                        borderWidth = 2.dp
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = when {
-                            isOnline && isSignedIn -> "Online • Leaderboard Synced"
-                            isSignedIn -> "Offline Mode • Auto-Sync Queued"
-                            else -> "Offline Mode • Play Anywhere"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (isOnline && isSignedIn) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
+                            contentDescription = null,
+                            tint = if (isOnline && isSignedIn) EmeraldTertiary else AmberGold,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = when {
+                                isOnline && isSignedIn -> "Online Synced"
+                                isSignedIn -> "Offline • Queued"
+                                else -> "Offline Mode"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    color = AmberGold.copy(alpha = 0.22f),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, AmberGold),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable { onWatchCoinsAd() }
+                        .testTag("home_coins_badge")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MonetizationOn,
+                            contentDescription = "Coins",
+                            tint = AmberGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "${localStats.coins}",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
                 IconButton(
                     onClick = { viewModel.toggleMusic() },
                     modifier = Modifier.testTag("home_music_toggle")
@@ -476,7 +554,24 @@ private fun PlayHubTab(
             selectedCategory = selectedCategory,
             categoryRecords = categoryRecords,
             currentUserId = viewModel.currentUserId,
-            onSelectCategory = { viewModel.selectCategory(it) }
+            onSelectCategory = { cat ->
+                if (cat.isUnlocked(localStats.challengesCount, localStats.unlockedCategories)) {
+                    viewModel.selectCategory(cat)
+                } else {
+                    categoryToUnlock = cat
+                }
+            }
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Challenge Tasks (3 / 5 / 8 Players) & Coins Card
+        ChallengeTasksHomeCard(
+            challengesCount = localStats.challengesCount,
+            coins = localStats.coins,
+            isRewardedAdReady = isRewardedAdReady,
+            onGoChallenge = onOpenLeaderboardForChallenges,
+            onWatchCoinsAd = onWatchCoinsAd
         )
 
         Spacer(modifier = Modifier.height(14.dp))
@@ -626,15 +721,32 @@ private fun PlayHubTab(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             WordCategory.entries.forEach { cat ->
+                val isUnlocked = cat.isUnlocked(localStats.challengesCount, localStats.unlockedCategories)
                 val clears = localStats.categoryClears[cat.id] ?: 0
-                val label = if (cat != WordCategory.ALL && clears > 0) {
-                    "${cat.displayName} ($clears)"
-                } else {
-                    cat.displayName
+                val label = when {
+                    !isUnlocked -> "${cat.displayName} (${cat.unlockCostCoins}🪙)"
+                    cat != WordCategory.ALL && clears > 0 -> "${cat.displayName} ($clears)"
+                    else -> cat.displayName
                 }
                 FilterChip(
-                    selected = selectedCategory == cat,
-                    onClick = { viewModel.selectCategory(cat) },
+                    selected = selectedCategory == cat && isUnlocked,
+                    onClick = {
+                        if (isUnlocked) {
+                            viewModel.selectCategory(cat)
+                        } else {
+                            categoryToUnlock = cat
+                        }
+                    },
+                    leadingIcon = if (!isUnlocked) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = "Locked",
+                                tint = AmberGold,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    } else null,
                     label = { Text(label) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = EmeraldTertiary,
@@ -643,6 +755,98 @@ private fun PlayHubTab(
                     modifier = Modifier.testTag("category_chip_${cat.id}")
                 )
             }
+        }
+
+        val pendingUnlock = categoryToUnlock
+        if (pendingUnlock != null) {
+            val canAfford = localStats.coins >= pendingUnlock.unlockCostCoins
+            AlertDialog(
+                onDismissRequest = { categoryToUnlock = null },
+                title = { Text("Unlock ${pendingUnlock.displayName}") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = pendingUnlock.description,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Surface(
+                            color = CobaltSecondary.copy(alpha = 0.12f),
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Task Option: Challenge ${pendingUnlock.requiredChallenges} players on Leaderboard (${localStats.challengesCount}/${pendingUnlock.requiredChallenges})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = CobaltSecondary,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                        Surface(
+                            color = AmberGold.copy(alpha = 0.16f),
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Coin Option: Unlock early for ${pendingUnlock.unlockCostCoins} coins (You have ${localStats.coins} coins)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Button(
+                            onClick = {
+                                viewModel.unlockCategoryWithCoins(pendingUnlock)
+                                categoryToUnlock = null
+                            },
+                            enabled = canAfford,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = EmeraldTertiary,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.testTag("confirm_unlock_category_coins")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MonetizationOn,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Unlock (${pendingUnlock.unlockCostCoins} Coins)")
+                        }
+                        if (!canAfford) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    categoryToUnlock = null
+                                    onWatchCoinsAd()
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (isRewardedAdReady) "Watch Ad (+50 Coins)" else "Ad (+50 Coins)")
+                            }
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            categoryToUnlock = null
+                            onOpenLeaderboardForChallenges()
+                        }
+                    ) {
+                        Text("Go Challenge")
+                    }
+                }
+            )
         }
 
         Spacer(modifier = Modifier.height(14.dp))
@@ -888,6 +1092,168 @@ private fun PlayHubTab(
                 accent = EmeraldTertiary,
                 modifier = Modifier.weight(1f)
             )
+        }
+    }
+}
+
+@Composable
+private fun ChallengeTasksHomeCard(
+    challengesCount: Int,
+    coins: Int,
+    isRewardedAdReady: Boolean,
+    onGoChallenge: () -> Unit,
+    onWatchCoinsAd: () -> Unit
+) {
+    val nextTier = ChallengeTaskTier.entries.firstOrNull { challengesCount < it.targetChallenges }
+    val targetTotal = ChallengeTaskTier.TIER_8.targetChallenges
+    val progress = (challengesCount.toFloat() / targetTotal.toFloat()).coerceIn(0f, 1f)
+
+    Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, CobaltSecondary.copy(alpha = 0.35f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_challenge_tasks_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WorkspacePremium,
+                        contentDescription = null,
+                        tint = CobaltSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (nextTier != null) {
+                            "Tasks: Challenge Players ($challengesCount/${nextTier.targetChallenges})"
+                        } else {
+                            "All Challenge Tasks Cleared ($challengesCount/8)!"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = "$coins 🪙",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = CoralPrimary
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                color = EmeraldTertiary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ChallengeTaskTier.entries.forEach { tier ->
+                    val done = challengesCount >= tier.targetChallenges
+                    Surface(
+                        color = if (done) EmeraldTertiary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = MaterialTheme.shapes.small,
+                        border = if (done) BorderStroke(1.dp, EmeraldTertiary) else null,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = if (done) "${tier.targetChallenges} ✓" else "${tier.targetChallenges} Players",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (done) EmeraldTertiary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = tier.unlockedCategories.joinToString("/") { it.displayName.take(4) },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onGoChallenge,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .testTag("home_go_challenge_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = null,
+                        tint = CoralPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Challenge Players", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+
+                Button(
+                    onClick = onWatchCoinsAd,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AmberGold,
+                        contentColor = Color(0xFF1E1B18)
+                    ),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .testTag("home_watch_ad_coins_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (isRewardedAdReady) "+50 Coins Ad" else "Earn +50 Coins",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 }

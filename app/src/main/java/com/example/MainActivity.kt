@@ -273,6 +273,14 @@ private fun WordRushAuthenticatedOrOfflineHost(
         HomeHubScreen(
             viewModel = viewModel,
             isSignedIn = isSignedIn,
+            isRewardedAdReady = isRewardedAdReady,
+            onWatchCoinsAd = {
+                adManager.showRewardedHintAd(
+                    activity = activity,
+                    onRewardEarned = { viewModel.grantRewardedAdCoins(50) },
+                    onUnavailable = { msg -> viewModel.onRewardedAdUnavailable(msg) }
+                )
+            },
             onRequestSignInFromGuest = onRequestSignInFromGuest,
             onSignedOut = onSignedOut
         )

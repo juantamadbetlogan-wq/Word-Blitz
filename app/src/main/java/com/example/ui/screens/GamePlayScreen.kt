@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.MusicOff
 import androidx.compose.material.icons.rounded.PlayCircle
@@ -1495,6 +1496,34 @@ private fun RoundSummaryContent(
                         label = "Levels Cleared",
                         value = "${session.boardsCleared}",
                         accent = EmeraldTertiary
+                    )
+                }
+            }
+        }
+
+        if (session.coinsEarnedInSession > 0) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Surface(
+                color = AmberGold.copy(alpha = 0.22f),
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, AmberGold)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MonetizationOn,
+                        contentDescription = null,
+                        tint = AmberGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "+${session.coinsEarnedInSession} Coins Earned!",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }

@@ -5,16 +5,25 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.ChallengeTaskTier
 import com.example.model.GameMode
 import com.example.model.LocalPlayerStats
 import com.example.model.LocalRunRecord
 import com.example.model.WordCategory
+import com.example.util.AvatarCatalog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
 
 private val Context.wordRushDataStore by preferencesDataStore(name = "word_rush_store")
+
+data class ChallengeMilestoneOutcome(
+    val newChallengesCount: Int,
+    val unlockedCategories: List<WordCategory>,
+    val bonusCoinsAwarded: Int,
+    val completedTiers: List<ChallengeTaskTier>
+)
 
 class LocalGameStore(context: Context) {
     private val dataStore = context.applicationContext.wordRushDataStore
@@ -57,6 +66,129 @@ class LocalGameStore(context: Context) {
     suspend fun setMusicEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[KEY_MUSIC_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setAvatarId(avatarId: String) {
+        val safeAvatar = AvatarCatalog.sanitizeAvatarId(avatarId)
+        dataStore.edit { prefs ->
+            val current = prefs[KEY_LOCAL_STATS_JSON]?.let(::decodeStats) ?: LocalPlayerStats()
+            prefs[KEY_LOCAL_STATS_JSON] = encodeStats(current.copy(avatarId = safeAvatar))
+        }
+    }
+
+    suspend fun addCoins(amount: Int): LocalPlayerStats {
+        var updatedStats = LocalPlayerStats()
+        dataStore.edit { prefs ->
+            val current = prefs[KEY_LOCAL_STATS_JSON]?.let(::decodeStats) ?: LocalPlayerStats()
+            val nextCoins = (current.coins + amount).coerceIn(0, 10_000_000)
+            updatedStats = current.copy(coins = nextCoins)
+            prefs[KEY_LOCAL_STATS_JSON] = encodeStats(updatedStats)
+        }
+        return updatedStats
+    }
+
+    suspend fun unlockCategoryWithCoins(category: WordCategory): Pair<Boolean, LocalPlayerStats> {
+        var unlocked = false
+        var updatedStats = LocalPlayerStats()
+        dataStore.edit { prefs ->
+            val current = prefs[KEY_LOCAL_STATS_JSON]?.let(::decodeStats) ?: LocalPlayerStats()
+            if (category.isUnlocked(current.challengesCount, current.unlockedCategories)) {
+                updatedStats = current
+                unlocked = true
+            } else if (current.coins >= category.unlockCostCoins) {
+                updatedStats = current.copy(
+                    coins = (current.coins - category.unlockCostCoins).coerceAtLeast(0),
+                    unlockedCategories = current.unlockedCategories + category.id
+                )
+                prefs[KEY_LOCAL_STATS_JSON] = encodeStats(updatedStats)
+                unlocked = true
+            } else {
+                updatedStats = current
+                unlocked = false
+            }
+        }
+        return unlocked to updatedStats
+    }
+
+    suspend fun recordChallengeCompleted(): Pair<ChallengeMilestoneOutcome, LocalPlayerStats> {
+        var outcome = ChallengeMilestoneOutcome(0, emptyList(), 0, emptyList())
+        var updatedStats = LocalPlayerStats()
+        dataStore.edit { prefs ->
+            val current = prefs[KEY_LOCAL_STATS_JSON]?.let(::decodeStats) ?: LocalPlayerStats()
+            val nextChallenges = current.challengesCount + 1
+            val nextClaimed = current.claimedTaskTiers.toMutableSet()
+            val nextUnlocked = current.unlockedCategories.toMutableSet()
+            val newlyCompleted = mutableListOf<ChallengeTaskTier>()
+            val newlyUnlockedCats = mutableListOf<WordCategory>()
+            var bonusCoins = 0
+
+            ChallengeTaskTier.entries.forEach { tier ->
+                if (nextChallenges >= tier.targetChallenges && tier.targetChallenges !in nextClaimed) {
+                    nextClaimed.add(tier.targetChallenges)
+                    newlyCompleted.add(tier)
+                    bonusCoins += tier.rewardCoins
+                    tier.unlockedCategories.forEach { cat ->
+                        if (nextUnlocked.add(cat.id)) {
+                            newlyUnlockedCats.add(cat)
+                        }
+                    }
+                }
+            }
+
+            updatedStats = current.copy(
+                challengesCount = nextChallenges,
+                coins = (current.coins + bonusCoins).coerceAtMost(10_000_000),
+                unlockedCategories = nextUnlocked,
+                claimedTaskTiers = nextClaimed
+            )
+            prefs[KEY_LOCAL_STATS_JSON] = encodeStats(updatedStats)
+            outcome = ChallengeMilestoneOutcome(
+                newChallengesCount = nextChallenges,
+                unlockedCategories = newlyUnlockedCats,
+                bonusCoinsAwarded = bonusCoins,
+                completedTiers = newlyCompleted
+            )
+        }
+        return outcome to updatedStats
+    }
+
+    suspend fun hydrateFromCloudIfFresh(
+        cloudAvatarId: String?,
+        cloudCoins: Int,
+        cloudChallengesCount: Int,
+        cloudUnlocked: Set<String>
+    ) {
+        dataStore.edit { prefs ->
+            val current = prefs[KEY_LOCAL_STATS_JSON]?.let(::decodeStats) ?: LocalPlayerStats()
+            val isFreshLocal = current.gamesPlayed == 0 &&
+                current.challengesCount == 0 &&
+                current.unlockedCategories.isEmpty()
+
+            val mergedUnlocked = current.unlockedCategories + cloudUnlocked
+            val mergedChallenges = maxOf(current.challengesCount, cloudChallengesCount)
+            val mergedClaimed = current.claimedTaskTiers.toMutableSet().apply {
+                ChallengeTaskTier.entries.forEach { tier ->
+                    if (mergedChallenges >= tier.targetChallenges) add(tier.targetChallenges)
+                }
+            }
+            val mergedAvatar = if (isFreshLocal && !cloudAvatarId.isNullOrBlank()) {
+                AvatarCatalog.sanitizeAvatarId(cloudAvatarId)
+            } else {
+                current.avatarId
+            }
+            val mergedCoins = if (isFreshLocal && cloudCoins > 0) cloudCoins else current.coins
+
+            val updated = current.copy(
+                avatarId = mergedAvatar,
+                coins = mergedCoins,
+                challengesCount = mergedChallenges,
+                unlockedCategories = mergedUnlocked,
+                claimedTaskTiers = mergedClaimed
+            )
+            if (updated != current) {
+                prefs[KEY_LOCAL_STATS_JSON] = encodeStats(updated)
+            }
         }
     }
 
@@ -136,6 +268,12 @@ class LocalGameStore(context: Context) {
         val clearsObj = JSONObject().apply {
             stats.categoryClears.forEach { (k, v) -> put(k, v) }
         }
+        val unlockedArr = JSONArray().apply {
+            stats.unlockedCategories.forEach { put(it) }
+        }
+        val claimedArr = JSONArray().apply {
+            stats.claimedTaskTiers.forEach { put(it) }
+        }
         val root = JSONObject().apply {
             put("bestScore45s", stats.bestScore45s)
             put("bestScore2m", stats.bestScore2m)
@@ -146,6 +284,11 @@ class LocalGameStore(context: Context) {
             put("gamesPlayed", stats.gamesPlayed)
             put("dailyStreak", stats.dailyStreak)
             put("lastDailyDate", stats.lastDailyDate ?: JSONObject.NULL)
+            put("coins", stats.coins)
+            put("challengesCount", stats.challengesCount)
+            put("unlockedCategories", unlockedArr)
+            put("claimedTaskTiers", claimedArr)
+            put("avatarId", stats.avatarId)
             put("categoryClears", clearsObj)
             put("recentRuns", encodeRunsArray(stats.recentRuns))
             put("pendingSyncRuns", encodeRunsArray(stats.pendingSyncRuns))
@@ -186,6 +329,24 @@ class LocalGameStore(context: Context) {
                     }
                 }
             }
+            val unlockedArr = root.optJSONArray("unlockedCategories")
+            val unlockedSet = buildSet {
+                if (unlockedArr != null) {
+                    for (i in 0 until unlockedArr.length()) {
+                        val v = unlockedArr.optString(i, "")
+                        if (v.isNotBlank()) add(v)
+                    }
+                }
+            }
+            val claimedArr = root.optJSONArray("claimedTaskTiers")
+            val claimedSet = buildSet {
+                if (claimedArr != null) {
+                    for (i in 0 until claimedArr.length()) {
+                        add(claimedArr.optInt(i, -1))
+                    }
+                }
+            }.filter { it > 0 }.toSet()
+
             LocalPlayerStats(
                 bestScore45s = root.optInt("bestScore45s", 0),
                 bestScore2m = root.optInt("bestScore2m", 0),
@@ -196,6 +357,11 @@ class LocalGameStore(context: Context) {
                 gamesPlayed = root.optInt("gamesPlayed", 0),
                 dailyStreak = root.optInt("dailyStreak", 0),
                 lastDailyDate = lastDailyRaw.takeIf { it.isNotBlank() && it != "null" },
+                coins = root.optInt("coins", 50).coerceAtLeast(0),
+                challengesCount = root.optInt("challengesCount", 0).coerceAtLeast(0),
+                unlockedCategories = unlockedSet,
+                claimedTaskTiers = claimedSet,
+                avatarId = AvatarCatalog.sanitizeAvatarId(root.optString("avatarId", AvatarCatalog.DEFAULT_AVATAR_ID)),
                 categoryClears = clearsMap,
                 recentRuns = decodeRunsArray(root.optJSONArray("recentRuns")),
                 pendingSyncRuns = decodeRunsArray(root.optJSONArray("pendingSyncRuns"))

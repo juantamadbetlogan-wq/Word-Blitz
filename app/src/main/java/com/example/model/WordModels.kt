@@ -59,25 +59,113 @@ enum class GameMode(
 enum class WordCategory(
     val id: String,
     val displayName: String,
-    val description: String
+    val description: String,
+    val requiredChallenges: Int = 0,
+    val unlockCostCoins: Int = 0
 ) {
-    ALL("ALL", "All Topics", "Mixed word search across every category"),
+    ALL("ALL", "All Topics", "Mixed word search across unlocked categories"),
     ANIMALS("ANIMALS", "Animals", "Wildlife, birds, jungle & ocean creatures"),
     GEOGRAPHY("GEOGRAPHY", "Geography", "Rivers, canyons, oceans & landforms"),
     SPACE("SPACE", "Space", "Planets, stars, orbits & deep cosmos"),
     FOOD("FOOD", "Food", "Fruits, spices, baked treats & kitchen"),
     SPORTS("SPORTS", "Sports", "Games, matches, arenas & champions"),
-    SCIENCE("SCIENCE", "Science", "Atoms, labs, energy & discovery"),
-    MUSIC("MUSIC", "Music", "Instruments, rhythm, chords & melody");
+    MUSIC("MUSIC", "Music", "Instruments, rhythm, chords & melody"),
+    SCIENCE(
+        id = "SCIENCE",
+        displayName = "Science",
+        description = "Atoms, labs, energy & discovery",
+        requiredChallenges = 3,
+        unlockCostCoins = 150
+    ),
+    BIOLOGY(
+        id = "BIOLOGY",
+        displayName = "Biology",
+        description = "Cells, genetics, ecosystems & flora",
+        requiredChallenges = 3,
+        unlockCostCoins = 150
+    ),
+    CHEMISTRY(
+        id = "CHEMISTRY",
+        displayName = "Chemistry",
+        description = "Elements, reactions, acids & molecules",
+        requiredChallenges = 5,
+        unlockCostCoins = 250
+    ),
+    MATH(
+        id = "MATH",
+        displayName = "Math",
+        description = "Algebra, geometry, primes & calculus",
+        requiredChallenges = 5,
+        unlockCostCoins = 250
+    ),
+    POLITICS(
+        id = "POLITICS",
+        displayName = "Politics",
+        description = "Senates, treaties, ballots & civic law",
+        requiredChallenges = 8,
+        unlockCostCoins = 350
+    ),
+    HISTORY(
+        id = "HISTORY",
+        displayName = "History",
+        description = "Empires, relics, treaties & eras",
+        requiredChallenges = 8,
+        unlockCostCoins = 350
+    );
+
+    val isStarterFree: Boolean
+        get() = requiredChallenges == 0 && unlockCostCoins == 0
+
+    fun isUnlocked(challengesCount: Int, unlockedCategoryIds: Set<String>): Boolean {
+        return isStarterFree || id in unlockedCategoryIds || challengesCount >= requiredChallenges
+    }
 
     companion object {
         val selectableTopics: List<WordCategory>
             get() = entries.filter { it != ALL }
 
+        val starterTopics: List<WordCategory>
+            get() = entries.filter { it != ALL && it.isStarterFree }
+
+        fun unlockedTopics(challengesCount: Int, unlockedCategoryIds: Set<String>): List<WordCategory> {
+            return selectableTopics.filter { it.isUnlocked(challengesCount, unlockedCategoryIds) }
+                .ifEmpty { starterTopics }
+        }
+
         fun fromId(raw: String?): WordCategory {
             return entries.firstOrNull { it.id == raw } ?: ALL
         }
     }
+}
+
+enum class ChallengeTaskTier(
+    val targetChallenges: Int,
+    val title: String,
+    val rewardCoins: Int,
+    val unlockedCategories: List<WordCategory>,
+    val rewardSummary: String
+) {
+    TIER_3(
+        targetChallenges = 3,
+        title = "Challenge 3 Players",
+        rewardCoins = 100,
+        unlockedCategories = listOf(WordCategory.SCIENCE, WordCategory.BIOLOGY),
+        rewardSummary = "Unlocks Science & Biology + 100 Coins"
+    ),
+    TIER_5(
+        targetChallenges = 5,
+        title = "Challenge 5 Players",
+        rewardCoins = 180,
+        unlockedCategories = listOf(WordCategory.CHEMISTRY, WordCategory.MATH),
+        rewardSummary = "Unlocks Chemistry & Math + 180 Coins"
+    ),
+    TIER_8(
+        targetChallenges = 8,
+        title = "Challenge 8 Players",
+        rewardCoins = 300,
+        unlockedCategories = listOf(WordCategory.POLITICS, WordCategory.HISTORY),
+        rewardSummary = "Unlocks Politics & History + 300 Coins"
+    )
 }
 
 sealed interface UiState<out T> {
@@ -92,6 +180,7 @@ data class UserProfile(
     @DocumentId val id: String = "",
     val userId: String = "",
     val displayName: String = "Player",
+    val avatarId: String = "preset:1",
     val bestScore45s: Long = 0L,
     val bestScore2m: Long = 0L,
     val bestScore5m: Long = 0L,
@@ -100,6 +189,9 @@ data class UserProfile(
     val totalWordsFound: Long = 0L,
     val gamesPlayed: Long = 0L,
     val dailyStreak: Long = 0L,
+    val coins: Long = 50L,
+    val challengesCount: Long = 0L,
+    val unlockedCategories: List<String> = emptyList(),
     val lastDailyDate: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -126,6 +218,7 @@ data class LeaderboardEntry(
     @DocumentId val id: String = "",
     val userId: String = "",
     val displayName: String = "Player",
+    val avatarId: String = "preset:1",
     val mode: String = GameMode.TIME_KILLER_45S.id,
     val score: Long = 0L,
     val wordsFoundCount: Long = 0L,
@@ -172,6 +265,11 @@ data class LocalPlayerStats(
     val gamesPlayed: Int = 0,
     val dailyStreak: Int = 0,
     val lastDailyDate: String? = null,
+    val coins: Int = 50,
+    val challengesCount: Int = 0,
+    val unlockedCategories: Set<String> = emptySet(),
+    val claimedTaskTiers: Set<Int> = emptySet(),
+    val avatarId: String = "preset:1",
     val categoryClears: Map<String, Int> = emptyMap(),
     val recentRuns: List<LocalRunRecord> = emptyList(),
     val pendingSyncRuns: List<LocalRunRecord> = emptyList()

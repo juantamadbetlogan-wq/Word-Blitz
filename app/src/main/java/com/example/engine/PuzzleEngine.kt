@@ -25,12 +25,13 @@ class PuzzleEngine(context: Context) {
         gridSize: Int,
         wordCount: Int,
         category: WordCategory = WordCategory.ALL,
-        seed: Long = System.nanoTime()
+        seed: Long = System.nanoTime(),
+        availableTopics: List<WordCategory> = WordCategory.starterTopics
     ): WordSearchBoard {
         val rng = Random(seed)
+        val poolTopics = availableTopics.ifEmpty { WordCategory.starterTopics }
         val resolvedCategory = if (category == WordCategory.ALL) {
-            val topics = WordCategory.selectableTopics
-            topics[rng.nextInt(topics.size)]
+            poolTopics[rng.nextInt(poolTopics.size)]
         } else {
             category
         }
@@ -49,12 +50,13 @@ class PuzzleEngine(context: Context) {
     fun generateSoloBoard(
         category: WordCategory,
         levelNumber: Int,
-        seed: Long = System.nanoTime()
+        seed: Long = System.nanoTime(),
+        availableTopics: List<WordCategory> = WordCategory.starterTopics
     ): WordSearchBoard {
         val rng = Random(seed)
+        val poolTopics = availableTopics.ifEmpty { WordCategory.starterTopics }
         val resolvedCategory = if (category == WordCategory.ALL) {
-            val topics = WordCategory.selectableTopics
-            topics[(levelNumber - 1).coerceAtLeast(0) % topics.size]
+            poolTopics[(levelNumber - 1).coerceAtLeast(0) % poolTopics.size]
         } else {
             category
         }
@@ -103,7 +105,7 @@ class PuzzleEngine(context: Context) {
         val combinedSeed =
             boardSeed * 6364136223846793005L + boardIndex.toLong() * 1442695040888963407L + 97L
         val rng = Random(combinedSeed)
-        val topics = WordCategory.selectableTopics
+        val topics = WordCategory.starterTopics
         val resolvedCategory = if (category == WordCategory.ALL) {
             val idx = (abs(boardSeed % topics.size).toInt() + boardIndex) % topics.size
             topics[idx]
@@ -306,6 +308,26 @@ class PuzzleEngine(context: Context) {
             WordCategory.MUSIC to listOf(
                 "RHYTHM", "CHORD", "PIANO", "GUITAR", "TEMPO", "MELODY", "SONG", "BEAT",
                 "FLUTE", "DRUM", "VIOLIN", "NOTE", "CELLO", "CHORUS", "TRUMPET", "SONATA"
+            ),
+            WordCategory.BIOLOGY to listOf(
+                "ENZYME", "MITOSIS", "CELL", "GENOME", "FLORA", "FAUNA", "SPORE", "POLLEN",
+                "TISSUE", "ORGAN", "XYLEM", "PLASMA", "MEMBRANE", "MICROBE", "BIOME", "NUCLEUS"
+            ),
+            WordCategory.CHEMISTRY to listOf(
+                "CARBON", "SODIUM", "ALKALI", "ACID", "VALENCE", "ISOTOPE", "POLYMER", "ETHANOL",
+                "TITRATE", "CRYSTAL", "IONIC", "SOLVENT", "ALLOY", "CATALYST", "HELIUM", "NEON"
+            ),
+            WordCategory.MATH to listOf(
+                "ALGEBRA", "VECTOR", "MATRIX", "PRIME", "RADIUS", "TANGENT", "PRISM", "FRACTION",
+                "FACTOR", "POLYGON", "CHORD", "COSINE", "BINARY", "MEDIAN", "VERTEX", "DECIMAL"
+            ),
+            WordCategory.POLITICS to listOf(
+                "SENATE", "BALLOT", "TREATY", "CIVIC", "STATUTE", "VETO", "COUNCIL", "CABINET",
+                "REFORM", "ELECTOR", "QUORUM", "ENACT", "CHARTER", "POLICY", "SUMMIT", "DELEGATE"
+            ),
+            WordCategory.HISTORY to listOf(
+                "EMPIRE", "RELIC", "DYNASTY", "CHRONO", "ARCHIVE", "FORTRESS", "COLONY", "PHARAOH",
+                "KNIGHT", "MONARCH", "GUILD", "BRONZE", "SCROLL", "TEMPLE", "ANCIENT", "HERITAGE"
             )
         )
     }

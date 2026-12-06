@@ -417,4 +417,71 @@ test("Category records: any player can claim when strictly surpassing highScore,
   await assertSucceeds(aliceDb.collection("category_records").get());
 });
 
+test("Avatars, coins, progression fields, and new unlockable categories pass Firestore rules", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
 
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      avatarId: "preset:3",
+      bestScore45s: 0,
+      bestScore2m: 0,
+      bestScore5m: 0,
+      totalScore: 0,
+      totalWordsFound: 0,
+      gamesPlayed: 0,
+      dailyStreak: 0,
+      coins: 50,
+      challengesCount: 0,
+      unlockedCategories: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Update avatar, coins, challengesCount, unlockedCategories
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      avatarId: "b64:AAAA",
+      coins: 200,
+      challengesCount: 3,
+      unlockedCategories: ["SCIENCE", "BIOLOGY"],
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Leaderboard create and avatar-only update (keeping same score) succeed
+  const entryId = `${ALICE_UID}_TIME_KILLER_45S`;
+  await assertSucceeds(
+    aliceDb.collection("leaderboard").doc(entryId).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      avatarId: "preset:3",
+      mode: "TIME_KILLER_45S",
+      score: 300,
+      wordsFoundCount: 7,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("leaderboard").doc(entryId).update({
+      avatarId: "b64:BBBB",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // New unlockable category records succeed
+  await assertSucceeds(
+    aliceDb.collection("category_records").doc("CHEMISTRY").set({
+      categoryId: "CHEMISTRY",
+      holderUid: ALICE_UID,
+      holderName: "Alice",
+      highScore: 310,
+      wordsFound: 6,
+      updatedAt: now,
+    })
+  );
+});

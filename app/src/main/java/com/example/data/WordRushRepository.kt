@@ -10,6 +10,7 @@ import com.example.model.LeaderboardEntry
 import com.example.model.LocalRunRecord
 import com.example.model.UserProfile
 import com.example.model.WordCategory
+import com.example.util.AvatarCatalog
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -159,6 +160,7 @@ class WordRushRepository(
                 val payload = mapOf(
                     "userId" to uid,
                     "displayName" to safeName,
+                    "avatarId" to AvatarCatalog.DEFAULT_AVATAR_ID,
                     "bestScore45s" to 0L,
                     "bestScore2m" to 0L,
                     "bestScore5m" to 0L,
@@ -167,6 +169,9 @@ class WordRushRepository(
                     "totalWordsFound" to 0L,
                     "gamesPlayed" to 0L,
                     "dailyStreak" to 0L,
+                    "coins" to 50L,
+                    "challengesCount" to 0L,
+                    "unlockedCategories" to emptyList<String>(),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -191,13 +196,15 @@ class WordRushRepository(
     suspend fun submitCompletedRun(
         userId: String,
         displayName: String,
-        run: LocalRunRecord
+        run: LocalRunRecord,
+        avatarId: String = AvatarCatalog.DEFAULT_AVATAR_ID
     ): Result<Unit> {
         var currentPath = "users/$userId/game_runs"
         return try {
             val uid = requireUserId()
             check(uid == userId) { "Signed-in user mismatch" }
             val safeName = sanitizeDisplayName(displayName)
+            val safeAvatar = AvatarCatalog.sanitizeAvatarId(avatarId)
             val boundedScore = run.score.coerceIn(0, 1_000_000).toLong()
             val boundedWords = run.wordsFoundCount.coerceIn(0, 1000).toLong()
             val boundedPossible = run.totalPossibleWords.coerceIn(1, 1000).toLong()
@@ -235,6 +242,7 @@ class WordRushRepository(
                 val createProfilePayload = mutableMapOf<String, Any?>(
                     "userId" to uid,
                     "displayName" to safeName,
+                    "avatarId" to safeAvatar,
                     "bestScore45s" to newBest45s,
                     "bestScore2m" to newBest2m,
                     "bestScore5m" to newBest5m,
@@ -243,6 +251,9 @@ class WordRushRepository(
                     "totalWordsFound" to boundedWords,
                     "gamesPlayed" to 1L,
                     "dailyStreak" to initStreak,
+                    "coins" to 50L,
+                    "challengesCount" to 0L,
+                    "unlockedCategories" to emptyList<String>(),
                     "lastDailyDate" to run.challengeDate?.take(20),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -302,6 +313,7 @@ class WordRushRepository(
                 val lbPayload = mutableMapOf<String, Any?>(
                     "userId" to uid,
                     "displayName" to safeName,
+                    "avatarId" to safeAvatar,
                     "mode" to run.mode.id,
                     "score" to boundedScore,
                     "wordsFoundCount" to boundedWords,
@@ -315,6 +327,7 @@ class WordRushRepository(
                 if (boundedScore >= existingScore) {
                     val lbUpdate = mutableMapOf<String, Any?>(
                         "displayName" to safeName,
+                        "avatarId" to safeAvatar,
                         "score" to boundedScore,
                         "wordsFoundCount" to boundedWords,
                         "challengeDate" to run.challengeDate?.take(20),
@@ -329,6 +342,84 @@ class WordRushRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, currentPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncProgressionToCloud(
+        userId: String,
+        avatarId: String,
+        coins: Int,
+        challengesCount: Int,
+        unlockedCategories: Set<String>
+    ): Result<Unit> {
+        val docPath = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch" }
+            val safeAvatar = AvatarCatalog.sanitizeAvatarId(avatarId)
+            val safeUnlocked = unlockedCategories.filter { it.isNotBlank() }.take(20)
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "avatarId" to safeAvatar,
+                    "coins" to coins.coerceIn(0, 10_000_000).toLong(),
+                    "challengesCount" to challengesCount.coerceIn(0, 1_000_000).toLong(),
+                    "unlockedCategories" to safeUnlocked,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateUserAvatarAcrossLeaderboard(
+        userId: String,
+        avatarId: String,
+        todayDate: String
+    ): Result<Unit> {
+        var currentPath = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch" }
+            val safeAvatar = AvatarCatalog.sanitizeAvatarId(avatarId)
+
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "avatarId" to safeAvatar,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            val candidateEntryIds = listOf(
+                sanitizeDocId("${uid}_${GameMode.TIME_KILLER_45S.id}"),
+                sanitizeDocId("${uid}_${GameMode.TIME_KILLER_2M.id}"),
+                sanitizeDocId("${uid}_${GameMode.TIME_KILLER_5M.id}"),
+                sanitizeDocId("${uid}_${GameMode.SOLO_CATEGORY.id}"),
+                sanitizeDocId("${uid}_DAILY_${todayDate}")
+            )
+            for (entryId in candidateEntryIds) {
+                val lbRef = db.collection("leaderboard").document(entryId)
+                currentPath = lbRef.path
+                val snap = lbRef.get().await()
+                if (snap.exists() && snap.getString("userId") == uid) {
+                    lbRef.update(
+                        mapOf(
+                            "avatarId" to safeAvatar,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, currentPath)
             Result.failure(e)
         }
     }
@@ -499,7 +590,7 @@ class WordRushRepository(
         val path = "category_records"
         emitAll(
             db.collection("category_records")
-                .limit(16)
+                .limit(24)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(

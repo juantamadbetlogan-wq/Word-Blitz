@@ -32,7 +32,14 @@ service cloud.firestore {
     }
 
     function isValidCategoryId(catId) {
-      return catId is string && catId in ['ALL', 'ANIMALS', 'GEOGRAPHY', 'SPACE', 'FOOD', 'SPORTS', 'SCIENCE', 'MUSIC'];
+      return catId is string && catId in [
+        'ALL', 'ANIMALS', 'GEOGRAPHY', 'SPACE', 'FOOD', 'SPORTS', 'SCIENCE', 'MUSIC',
+        'BIOLOGY', 'CHEMISTRY', 'MATH', 'POLITICS', 'HISTORY'
+      ];
+    }
+
+    function isValidAvatarId(avatarId) {
+      return avatarId is string && avatarId.size() >= 1 && avatarId.size() <= 15000;
     }
 
     function isValidCategoryRecord(data) {
@@ -50,6 +57,7 @@ service cloud.firestore {
              data.displayName is string &&
              data.displayName.size() >= 1 &&
              data.displayName.size() <= 50 &&
+             (!('avatarId' in data) || isValidAvatarId(data.avatarId)) &&
              data.bestScore45s is int && data.bestScore45s >= 0 && data.bestScore45s <= 1000000 &&
              data.bestScore2m is int && data.bestScore2m >= 0 && data.bestScore2m <= 1000000 &&
              data.bestScore5m is int && data.bestScore5m >= 0 && data.bestScore5m <= 1000000 &&
@@ -58,6 +66,9 @@ service cloud.firestore {
              data.totalWordsFound is int && data.totalWordsFound >= 0 && data.totalWordsFound <= 10000000 &&
              data.gamesPlayed is int && data.gamesPlayed >= 0 && data.gamesPlayed <= 1000000 &&
              data.dailyStreak is int && data.dailyStreak >= 0 && data.dailyStreak <= 10000 &&
+             (!('coins' in data) || (data.coins is int && data.coins >= 0 && data.coins <= 10000000)) &&
+             (!('challengesCount' in data) || (data.challengesCount is int && data.challengesCount >= 0 && data.challengesCount <= 1000000)) &&
+             (!('unlockedCategories' in data) || (data.unlockedCategories is list && data.unlockedCategories.size() <= 20)) &&
              (!('lastDailyDate' in data) || (data.lastDailyDate is string && data.lastDailyDate.size() <= 20)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -82,6 +93,7 @@ service cloud.firestore {
              data.displayName is string &&
              data.displayName.size() >= 1 &&
              data.displayName.size() <= 50 &&
+             (!('avatarId' in data) || isValidAvatarId(data.avatarId)) &&
              isValidMode(data.mode) &&
              data.score is int && data.score >= 0 && data.score <= 1000000 &&
              data.wordsFoundCount is int && data.wordsFoundCount >= 0 && data.wordsFoundCount <= 1000 &&
@@ -131,9 +143,10 @@ service cloud.firestore {
                          'gamesPlayed', 'dailyStreak', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'userId', 'displayName', 'bestScore45s', 'bestScore2m',
+                         'userId', 'displayName', 'avatarId', 'bestScore45s', 'bestScore2m',
                          'bestScore5m', 'bestScoreSolo', 'totalScore', 'totalWordsFound',
-                         'gamesPlayed', 'dailyStreak', 'lastDailyDate', 'createdAt', 'updatedAt'
+                         'gamesPlayed', 'dailyStreak', 'coins', 'challengesCount',
+                         'unlockedCategories', 'lastDailyDate', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserProfile(incoming());
 
@@ -144,9 +157,10 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'displayName', 'bestScore45s', 'bestScore2m', 'bestScore5m',
+                         'displayName', 'avatarId', 'bestScore45s', 'bestScore2m', 'bestScore5m',
                          'bestScoreSolo', 'totalScore', 'totalWordsFound', 'gamesPlayed',
-                         'dailyStreak', 'lastDailyDate', 'updatedAt'
+                         'dailyStreak', 'coins', 'challengesCount', 'unlockedCategories',
+                         'lastDailyDate', 'updatedAt'
                        ]);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
@@ -187,7 +201,7 @@ service cloud.firestore {
                          'wordsFoundCount', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'userId', 'displayName', 'mode', 'score',
+                         'userId', 'displayName', 'avatarId', 'mode', 'score',
                          'wordsFoundCount', 'challengeDate', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidLeaderboardEntry(incoming());
@@ -201,7 +215,7 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().score >= existing().score &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'displayName', 'score', 'wordsFoundCount', 'challengeDate', 'updatedAt'
+                         'displayName', 'avatarId', 'score', 'wordsFoundCount', 'challengeDate', 'updatedAt'
                        ]);
 
       allow delete: if isSignedIn() && isValidId(entryId) && existing().userId == request.auth.uid;

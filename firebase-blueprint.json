@@ -13,6 +13,10 @@
           "type": "string",
           "description": "Public player display name."
         },
+        "avatarId": {
+          "type": "string",
+          "description": "Preset avatar ID (preset:1..8) or compact Base64 JPEG avatar."
+        },
         "bestScore45s": {
           "type": "integer",
           "description": "Best score in 45-second Blitz mode."
@@ -44,6 +48,19 @@
         "dailyStreak": {
           "type": "integer",
           "description": "Consecutive daily challenges completed."
+        },
+        "coins": {
+          "type": "integer",
+          "description": "Player coin balance for unlocking word categories."
+        },
+        "challengesCount": {
+          "type": "integer",
+          "description": "Completed outgoing challenges toward unlock task milestones (3, 5, 8)."
+        },
+        "unlockedCategories": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Category IDs unlocked via tasks or coins."
         },
         "lastDailyDate": {
           "type": "string",
@@ -141,6 +158,10 @@
         "displayName": {
           "type": "string",
           "description": "Public player name."
+        },
+        "avatarId": {
+          "type": "string",
+          "description": "Player chosen avatar preset or compact gallery image."
         },
         "mode": {
           "type": "string",
