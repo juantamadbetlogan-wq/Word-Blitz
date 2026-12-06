@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,11 +34,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AllInclusive
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Button
@@ -52,7 +57,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -68,6 +75,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -80,36 +88,51 @@ import com.example.ui.theme.CobaltSecondary
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.EmeraldTertiary
 import com.example.ui.theme.FredokaFontFamily
+import com.example.ui.theme.IndigoViolet
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.viewmodel.ChallengeSessionInfo
 import com.example.viewmodel.GameSessionState
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 internal val WordPillPalette = listOf(
-    Color(0xFFEF4444), // Red
-    Color(0xFF2563EB), // Cobalt Blue
-    Color(0xFF22C55E), // Green
-    Color(0xFFF59E0B), // Amber Gold
-    Color(0xFF06B6D4), // Cyan
-    Color(0xFFEC4899), // Pink
-    Color(0xFF8B5CF6), // Violet
-    Color(0xFFF97316)  // Orange
+    Color(0xFFEF4444),
+    Color(0xFF2563EB),
+    Color(0xFF22C55E),
+    Color(0xFFF59E0B),
+    Color(0xFF06B6D4),
+    Color(0xFFEC4899),
+    Color(0xFF8B5CF6),
+    Color(0xFFF97316)
 )
 
 @Composable
 fun GamePlayScreen(
     session: GameSessionState,
     soundEnabled: Boolean,
+    levelClearedAdSignal: Long,
+    isRewardedAdReady: Boolean,
     onToggleSound: () -> Unit,
     onSwipeCellChanged: () -> Unit,
     readDraggedWord: (GridCell, GridCell) -> String,
     onSubmitSelection: (GridCell, GridCell) -> Unit,
     onUseHint: () -> Unit,
+    onWatchHintAd: () -> Unit,
+    onShowLevelClearedAd: (() -> Unit) -> Unit,
+    onLevelAdClosed: () -> Unit,
     onFinishEarly: () -> Unit,
     onPlayAgain: (GameMode) -> Unit,
     onExitToHub: () -> Unit
 ) {
+    var lastHandledAdSignal by remember { mutableLongStateOf(levelClearedAdSignal) }
+    LaunchedEffect(levelClearedAdSignal) {
+        if (levelClearedAdSignal > lastHandledAdSignal) {
+            lastHandledAdSignal = levelClearedAdSignal
+            onShowLevelClearedAd(onLevelAdClosed)
+        }
+    }
+
     BackHandler {
         if (session.isFinished) {
             onExitToHub()
@@ -139,11 +162,13 @@ fun GamePlayScreen(
             ActiveWordSearchContent(
                 session = session,
                 soundEnabled = soundEnabled,
+                isRewardedAdReady = isRewardedAdReady,
                 onToggleSound = onToggleSound,
                 onSwipeCellChanged = onSwipeCellChanged,
                 readDraggedWord = readDraggedWord,
                 onSubmitSelection = onSubmitSelection,
                 onUseHint = onUseHint,
+                onWatchHintAd = onWatchHintAd,
                 onFinishEarly = onFinishEarly,
                 modifier = Modifier
                     .fillMaxSize()
@@ -159,21 +184,24 @@ fun GamePlayScreen(
 private fun ActiveWordSearchContent(
     session: GameSessionState,
     soundEnabled: Boolean,
+    isRewardedAdReady: Boolean,
     onToggleSound: () -> Unit,
     onSwipeCellChanged: () -> Unit,
     readDraggedWord: (GridCell, GridCell) -> String,
     onSubmitSelection: (GridCell, GridCell) -> Unit,
     onUseHint: () -> Unit,
+    onWatchHintAd: () -> Unit,
     onFinishEarly: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isUrgent = session.remainingSeconds <= 10
+    val isUrgent = !session.isUntimed && session.remainingSeconds <= 10
     val timerColor by animateColorAsState(
         targetValue = if (isUrgent) CoralPrimary else MaterialTheme.colorScheme.onSurface,
         label = "timerColor"
     )
-    val minutes = session.remainingSeconds / 60
-    val seconds = session.remainingSeconds % 60
+    val displaySeconds = if (session.isUntimed) session.elapsedSeconds else session.remainingSeconds
+    val minutes = displaySeconds / 60
+    val seconds = displaySeconds % 60
     val timeText = String.format("%d:%02d", minutes, seconds)
 
     var dragStart by remember(session.board.boardId) { mutableStateOf<GridCell?>(null) }
@@ -196,15 +224,27 @@ private fun ActiveWordSearchContent(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onFinishEarly,
-                    modifier = Modifier.testTag("end_round_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "End round",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                if (session.isUntimed) {
+                    FilledTonalButton(
+                        onClick = onFinishEarly,
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .height(36.dp)
+                            .testTag("end_round_button")
+                    ) {
+                        Text("Save & Exit", style = MaterialTheme.typography.labelLarge)
+                    }
+                } else {
+                    IconButton(
+                        onClick = onFinishEarly,
+                        modifier = Modifier.testTag("end_round_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "End round",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 IconButton(
                     onClick = onToggleSound,
@@ -218,30 +258,59 @@ private fun ActiveWordSearchContent(
                 }
             }
 
-            Surface(
-                color = if (isUrgent) CoralPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(50),
-                border = if (isUrgent) BorderStroke(1.5.dp, CoralPrimary) else null
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            if (session.isUntimed) {
+                Surface(
+                    color = EmeraldTertiary.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, EmeraldTertiary.copy(alpha = 0.45f))
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Timer,
-                        contentDescription = "Time remaining",
-                        tint = timerColor,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = timeText,
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        color = timerColor,
-                        modifier = Modifier.testTag("countdown_timer_text")
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AllInclusive,
+                            contentDescription = "Untimed Solo Level",
+                            tint = EmeraldTertiary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "LV ${session.levelNumber} • $timeText",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = EmeraldTertiary,
+                            modifier = Modifier.testTag("countdown_timer_text")
+                        )
+                    }
+                }
+            } else {
+                Surface(
+                    color = if (isUrgent) CoralPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(50),
+                    border = if (isUrgent) BorderStroke(1.5.dp, CoralPrimary) else null
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Timer,
+                            contentDescription = "Time remaining",
+                            tint = timerColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = timeText,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            color = timerColor,
+                            modifier = Modifier.testTag("countdown_timer_text")
+                        )
+                    }
                 }
             }
 
@@ -262,9 +331,18 @@ private fun ActiveWordSearchContent(
             }
         }
 
+        // Async Challenge Target Bar (0 Firestore writes during gameplay!)
+        session.challengeInfo?.let { challenge ->
+            Spacer(modifier = Modifier.height(6.dp))
+            AsyncChallengeBanner(
+                challenge = challenge,
+                myScore = session.score
+            )
+        }
+
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Theme + Progress + Combo row
+        // Theme + Category + Progress + Combo row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -362,6 +440,8 @@ private fun ActiveWordSearchContent(
                         } else {
                             MaterialTheme.colorScheme.onErrorContainer
                         },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
                     )
                 }
@@ -412,7 +492,7 @@ private fun ActiveWordSearchContent(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Word Bank Header + Limited Hint Button
+        // Word Bank Header + Limited Hint / Watch Ad Button
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -423,26 +503,52 @@ private fun ActiveWordSearchContent(
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onBackground
             )
+
             val hasHints = session.hintsRemaining > 0
-            FilledTonalButton(
-                onClick = onUseHint,
-                enabled = hasHints,
-                modifier = Modifier
-                    .height(40.dp)
-                    .testTag("hint_button"),
-                shape = RoundedCornerShape(50)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Lightbulb,
-                    contentDescription = null,
-                    tint = if (hasHints) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (hasHints) "Hint (${session.hintsRemaining})" else "No Hints",
-                    style = MaterialTheme.typography.labelLarge
-                )
+            if (hasHints) {
+                FilledTonalButton(
+                    onClick = onUseHint,
+                    modifier = Modifier
+                        .height(40.dp)
+                        .testTag("hint_button"),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lightbulb,
+                        contentDescription = null,
+                        tint = AmberGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Hint (${session.hintsRemaining})",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            } else {
+                Button(
+                    onClick = onWatchHintAd,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AmberGold,
+                        contentColor = Color(0xFF1E1B18)
+                    ),
+                    modifier = Modifier
+                        .height(40.dp)
+                        .testTag("watch_ad_hint_button"),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isRewardedAdReady) "Watch Ad +1 Hint" else "Ad +1 Hint",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
 
@@ -454,6 +560,96 @@ private fun ActiveWordSearchContent(
         )
 
         Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun AsyncChallengeBanner(
+    challenge: ChallengeSessionInfo,
+    myScore: Int
+) {
+    Surface(
+        color = CobaltSecondary.copy(alpha = 0.12f),
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, CobaltSecondary.copy(alpha = 0.4f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("async_challenge_banner")
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            if (challenge.targetScoreToBeat != null) {
+                val target = challenge.targetScoreToBeat
+                val total = (myScore + target).coerceAtLeast(1)
+                val fraction = if (myScore == target) 0.5f else (myScore.toFloat() / total.toFloat()).coerceIn(0.12f, 0.88f)
+                val animatedFraction by animateFloatAsState(targetValue = fraction, label = "challengeBar")
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "YOU: $myScore pts",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = CoralPrimary
+                    )
+                    Text(
+                        text = "CHALLENGE VS",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${challenge.opponentName.substringBefore(" ")}: $target pts",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = CobaltSecondary
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(animatedFraction)
+                            .fillMaxHeight()
+                            .background(CoralPrimary)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f - animatedFraction)
+                            .fillMaxHeight()
+                            .background(CobaltSecondary)
+                    )
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = null,
+                        tint = CoralPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Challenging ${challenge.opponentName} • Set the score to beat!",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -726,6 +922,21 @@ private fun RoundSummaryContent(
     onBackToHub: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val challenge = session.challengeInfo
+    val headline = when {
+        challenge != null && challenge.isChallenger -> "Challenge Sent!"
+        challenge != null && challenge.targetScoreToBeat != null -> {
+            when {
+                session.score > challenge.targetScoreToBeat -> "You Won the Challenge!"
+                session.score < challenge.targetScoreToBeat -> "${challenge.opponentName} Wins!"
+                else -> "It's a Tie Challenge!"
+            }
+        }
+        session.mode == GameMode.SOLO_CATEGORY -> "Solo Run Saved!"
+        session.timeBonusAwarded > 0 -> "Daily Cleared!"
+        else -> "Time's Up!"
+    }
+
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
@@ -768,50 +979,81 @@ private fun RoundSummaryContent(
         }
 
         Text(
-            text = if (session.timeBonusAwarded > 0) "Challenge Cleared!" else "Time's Up!",
+            text = headline,
             style = MaterialTheme.typography.displayMedium,
             color = MaterialTheme.colorScheme.onBackground
         )
 
         Text(
-            text = "${session.mode.title} • Theme: ${session.board.themeName}",
+            text = "${session.mode.title} • Category: ${session.category.displayName}",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         Spacer(modifier = Modifier.height(18.dp))
 
-        Card(
-            shape = MaterialTheme.shapes.large,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        if (challenge != null && challenge.targetScoreToBeat != null) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                SummaryStat(
-                    label = "Final Score",
-                    value = "${session.score}",
-                    accent = CoralPrimary
+                ChallengeScoreCard(
+                    name = "You",
+                    score = session.score,
+                    words = session.totalWordsFoundInRun,
+                    boards = session.boardsCleared,
+                    accent = CoralPrimary,
+                    modifier = Modifier.weight(1f)
                 )
-                SummaryStat(
-                    label = "Words Found",
-                    value = "${session.totalWordsFoundInRun}",
-                    accent = CobaltSecondary
+                ChallengeScoreCard(
+                    name = challenge.opponentName,
+                    score = challenge.targetScoreToBeat,
+                    words = challenge.targetWordsToBeat,
+                    boards = challenge.targetBoardsToBeat,
+                    accent = CobaltSecondary,
+                    modifier = Modifier.weight(1f)
                 )
-                SummaryStat(
-                    label = "Grids Cleared",
-                    value = "${session.boardsCleared}",
-                    accent = EmeraldTertiary
-                )
+            }
+        } else {
+            Card(
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    SummaryStat(
+                        label = "Final Score",
+                        value = "${session.score}",
+                        accent = CoralPrimary
+                    )
+                    SummaryStat(
+                        label = "Words Found",
+                        value = "${session.totalWordsFoundInRun}",
+                        accent = CobaltSecondary
+                    )
+                    SummaryStat(
+                        label = "Levels Cleared",
+                        value = "${session.boardsCleared}",
+                        accent = EmeraldTertiary
+                    )
+                }
             }
         }
 
-        if (session.timeBonusAwarded > 0) {
+        if (challenge != null && challenge.isChallenger) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Your target (${session.score} pts) was sent to ${challenge.opponentName}!",
+                style = MaterialTheme.typography.labelLarge,
+                color = IndigoViolet
+            )
+        } else if (session.timeBonusAwarded > 0) {
             Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = "Includes +${session.timeBonusAwarded} Speed Clear Bonus!",
@@ -822,7 +1064,7 @@ private fun RoundSummaryContent(
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        if (session.mode != GameMode.DAILY_CHALLENGE) {
+        if (session.mode != GameMode.DAILY_CHALLENGE && challenge == null) {
             Button(
                 onClick = onPlayAgain,
                 modifier = Modifier
@@ -848,6 +1090,55 @@ private fun RoundSummaryContent(
             shape = MaterialTheme.shapes.medium
         ) {
             Text("Back to Home", style = MaterialTheme.typography.titleMedium)
+        }
+    }
+}
+
+@Composable
+private fun ChallengeScoreCard(
+    name: String,
+    score: Int,
+    words: Int,
+    boards: Int,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.5.dp, accent.copy(alpha = 0.5f)),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = name,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "$score",
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 26.sp,
+                color = accent
+            )
+            Text(
+                text = "points",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "$words words • $boards grids",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

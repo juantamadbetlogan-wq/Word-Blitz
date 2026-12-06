@@ -9,6 +9,7 @@ import com.example.model.GameRun
 import com.example.model.LeaderboardEntry
 import com.example.model.LocalRunRecord
 import com.example.model.UserProfile
+import com.example.model.WordCategory
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -161,6 +162,7 @@ class WordRushRepository(
                     "bestScore45s" to 0L,
                     "bestScore2m" to 0L,
                     "bestScore5m" to 0L,
+                    "bestScoreSolo" to 0L,
                     "totalScore" to 0L,
                     "totalWordsFound" to 0L,
                     "gamesPlayed" to 0L,
@@ -200,7 +202,7 @@ class WordRushRepository(
             val boundedWords = run.wordsFoundCount.coerceIn(0, 1000).toLong()
             val boundedPossible = run.totalPossibleWords.coerceIn(1, 1000).toLong()
             val boundedLetters = run.letters.take(16).padEnd(4, 'A')
-            val boundedDuration = run.durationSeconds.coerceIn(1, 600).toLong()
+            val boundedDuration = run.durationSeconds.coerceIn(1, 86400).toLong()
             val safeRunId = sanitizeDocId(run.runId)
 
             // 1. Write immutable game_run log
@@ -228,6 +230,7 @@ class WordRushRepository(
                 val newBest45s = if (run.mode == GameMode.TIME_KILLER_45S) boundedScore else 0L
                 val newBest2m = if (run.mode == GameMode.TIME_KILLER_2M) boundedScore else 0L
                 val newBest5m = if (run.mode == GameMode.TIME_KILLER_5M) boundedScore else 0L
+                val newBestSolo = if (run.mode == GameMode.SOLO_CATEGORY) boundedScore else 0L
                 val initStreak = if (run.mode == GameMode.DAILY_CHALLENGE && !run.challengeDate.isNullOrBlank()) 1L else 0L
                 val createProfilePayload = mutableMapOf<String, Any?>(
                     "userId" to uid,
@@ -235,6 +238,7 @@ class WordRushRepository(
                     "bestScore45s" to newBest45s,
                     "bestScore2m" to newBest2m,
                     "bestScore5m" to newBest5m,
+                    "bestScoreSolo" to newBestSolo,
                     "totalScore" to boundedScore,
                     "totalWordsFound" to boundedWords,
                     "gamesPlayed" to 1L,
@@ -248,6 +252,7 @@ class WordRushRepository(
                 val curBest45s = userSnap.getLong("bestScore45s") ?: 0L
                 val curBest2m = userSnap.getLong("bestScore2m") ?: 0L
                 val curBest5m = userSnap.getLong("bestScore5m") ?: 0L
+                val curBestSolo = userSnap.getLong("bestScoreSolo") ?: 0L
                 val curTotalScore = userSnap.getLong("totalScore") ?: 0L
                 val curTotalWords = userSnap.getLong("totalWordsFound") ?: 0L
                 val curGamesPlayed = userSnap.getLong("gamesPlayed") ?: 0L
@@ -257,6 +262,7 @@ class WordRushRepository(
                 val nextBest45s = if (run.mode == GameMode.TIME_KILLER_45S) maxOf(curBest45s, boundedScore) else curBest45s
                 val nextBest2m = if (run.mode == GameMode.TIME_KILLER_2M) maxOf(curBest2m, boundedScore) else curBest2m
                 val nextBest5m = if (run.mode == GameMode.TIME_KILLER_5M) maxOf(curBest5m, boundedScore) else curBest5m
+                val nextBestSolo = if (run.mode == GameMode.SOLO_CATEGORY) maxOf(curBestSolo, boundedScore) else curBestSolo
 
                 var nextStreak = curStreak
                 var nextLastDaily = curLastDaily
@@ -272,6 +278,7 @@ class WordRushRepository(
                     "bestScore45s" to nextBest45s.coerceAtMost(1_000_000L),
                     "bestScore2m" to nextBest2m.coerceAtMost(1_000_000L),
                     "bestScore5m" to nextBest5m.coerceAtMost(1_000_000L),
+                    "bestScoreSolo" to nextBestSolo.coerceAtMost(1_000_000L),
                     "totalScore" to (curTotalScore + boundedScore).coerceAtMost(100_000_000L),
                     "totalWordsFound" to (curTotalWords + boundedWords).coerceAtMost(10_000_000L),
                     "gamesPlayed" to (curGamesPlayed + 1L).coerceAtMost(1_000_000L),
@@ -333,7 +340,7 @@ class WordRushRepository(
         emitAll(
             db.collection("duel_challenges")
                 .whereArrayContains("participantUids", uid)
-                .limit(25)
+                .limit(20)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -355,23 +362,31 @@ class WordRushRepository(
         )
     }
 
-    suspend fun createDuelChallenge(
+    /**
+     * Async Challenge Mode Write #1: Challenger finishes round locally and posts 1 Firestore doc
+     * containing their completed target score & deterministic boardSeed.
+     */
+    suspend fun submitCompletedChallenge(
         challengerId: String,
         challengerName: String,
         opponentId: String,
         opponentName: String,
         mode: GameMode,
-        boardSeed: Long
+        category: WordCategory,
+        boardSeed: Long,
+        score: Int,
+        wordsFound: Int,
+        boardsCleared: Int
     ): Result<String> {
         var docPath = "duel_challenges"
         return try {
             val uid = requireUserId()
             check(uid == challengerId) { "Signed-in user mismatch" }
             require(opponentId.isNotBlank() && opponentId != uid) { "Invalid opponent" }
-            val duelMode = if (mode == GameMode.TIME_KILLER_2M) GameMode.TIME_KILLER_2M else GameMode.TIME_KILLER_45S
-            val duelId = sanitizeDocId("duel_${System.currentTimeMillis()}_${uid.take(8)}")
-            val duelRef = db.collection("duel_challenges").document(duelId)
-            docPath = duelRef.path
+            val challengeMode = if (mode == GameMode.TIME_KILLER_2M) GameMode.TIME_KILLER_2M else GameMode.TIME_KILLER_45S
+            val challengeId = sanitizeDocId("chal_${System.currentTimeMillis()}_${uid.take(8)}")
+            val ref = db.collection("duel_challenges").document(challengeId)
+            docPath = ref.path
             val payload = mapOf(
                 "challengerId" to uid,
                 "challengerName" to sanitizeDisplayName(challengerName),
@@ -379,14 +394,15 @@ class WordRushRepository(
                 "opponentName" to sanitizeDisplayName(opponentName),
                 "participantUids" to listOf(uid, opponentId.take(128)),
                 "status" to DuelStatus.PENDING.name,
-                "modeId" to duelMode.id,
-                "durationSeconds" to duelMode.durationSeconds.toLong(),
+                "modeId" to challengeMode.id,
+                "categoryId" to category.id.take(40),
+                "durationSeconds" to challengeMode.durationSeconds.toLong(),
                 "boardSeed" to boardSeed,
-                "challengerScore" to 0L,
-                "challengerWords" to 0L,
-                "challengerBoards" to 0L,
+                "challengerScore" to score.coerceIn(0, 1_000_000).toLong(),
+                "challengerWords" to wordsFound.coerceIn(0, 1000).toLong(),
+                "challengerBoards" to boardsCleared.coerceIn(0, 200).toLong(),
                 "challengerLastWord" to "",
-                "challengerDone" to false,
+                "challengerDone" to true,
                 "opponentScore" to 0L,
                 "opponentWords" to 0L,
                 "opponentBoards" to 0L,
@@ -395,8 +411,8 @@ class WordRushRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            duelRef.set(payload).await()
-            Result.success(duelId)
+            ref.set(payload).await()
+            Result.success(challengeId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -405,23 +421,35 @@ class WordRushRepository(
         }
     }
 
-    suspend fun acceptDuelChallenge(challengeId: String): Result<Unit> {
+    /**
+     * Async Challenge Mode Write #2: Opponent plays locally on the same boardSeed and updates
+     * the challenge once when done (PENDING -> COMPLETED).
+     */
+    suspend fun completeReceivedChallenge(
+        challengeId: String,
+        score: Int,
+        wordsFound: Int,
+        boardsCleared: Int
+    ): Result<Unit> {
         val safeId = sanitizeDocId(challengeId)
-        val duelRef = db.collection("duel_challenges").document(safeId)
+        val ref = db.collection("duel_challenges").document(safeId)
         return try {
             requireUserId()
-            duelRef.update(
-                mapOf(
-                    "status" to DuelStatus.ACTIVE.name,
-                    "startedAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val updates = mapOf(
+                "status" to DuelStatus.COMPLETED.name,
+                "opponentScore" to score.coerceIn(0, 1_000_000).toLong(),
+                "opponentWords" to wordsFound.coerceIn(0, 1000).toLong(),
+                "opponentBoards" to boardsCleared.coerceIn(0, 200).toLong(),
+                "opponentLastWord" to "",
+                "opponentDone" to true,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            ref.update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, duelRef.path)
+            handleFirestoreError(e, OperationType.UPDATE, ref.path)
             Result.failure(e)
         }
     }
@@ -457,56 +485,6 @@ class WordRushRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, duelRef.path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun updateDuelProgress(
-        challengeId: String,
-        isChallenger: Boolean,
-        score: Int,
-        wordsFound: Int,
-        boardsCleared: Int,
-        lastWord: String,
-        done: Boolean,
-        markCompleted: Boolean
-    ): Result<Unit> {
-        val safeId = sanitizeDocId(challengeId)
-        val duelRef = db.collection("duel_challenges").document(safeId)
-        return try {
-            requireUserId()
-            val boundedScore = score.coerceIn(0, 1_000_000).toLong()
-            val boundedWords = wordsFound.coerceIn(0, 1000).toLong()
-            val boundedBoards = boardsCleared.coerceIn(0, 200).toLong()
-            val safeLastWord = lastWord.take(30)
-            val updates = if (isChallenger) {
-                mutableMapOf<String, Any>(
-                    "challengerScore" to boundedScore,
-                    "challengerWords" to boundedWords,
-                    "challengerBoards" to boundedBoards,
-                    "challengerLastWord" to safeLastWord,
-                    "challengerDone" to done,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            } else {
-                mutableMapOf<String, Any>(
-                    "opponentScore" to boundedScore,
-                    "opponentWords" to boundedWords,
-                    "opponentBoards" to boundedBoards,
-                    "opponentLastWord" to safeLastWord,
-                    "opponentDone" to done,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            }
-            if (markCompleted) {
-                updates["status"] = DuelStatus.COMPLETED.name
-            }
-            duelRef.update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

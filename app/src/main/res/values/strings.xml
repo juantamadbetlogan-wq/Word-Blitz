@@ -12,4 +12,9 @@
     <string name="leaderboard_title">Global Leaderboard</string>
     <string name="offline_badge">Offline Ready</string>
     <string name="online_badge">Online Synced</string>
+    <string name="admob_app_id" translatable="false">ca-app-pub-3940256099942544~3347511713</string>
+    <string name="admob_rewarded_hint_id" translatable="false">ca-app-pub-3940256099942544/5224354917</string>
+    <string name="admob_interstitial_level_id" translatable="false">ca-app-pub-3940256099942544/1033173712</string>
+    <string name="developer_email" translatable="false">stephenrey160@gmail.com</string>
+    <string name="developer_donate_url" translatable="false"></string>
 </resources>

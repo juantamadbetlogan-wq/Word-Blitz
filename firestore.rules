@@ -24,7 +24,7 @@ service cloud.firestore {
     }
 
     function isValidMode(mode) {
-      return mode is string && mode in ['TIME_KILLER_45S', 'TIME_KILLER_2M', 'TIME_KILLER_5M', 'DAILY_CHALLENGE'];
+      return mode is string && mode in ['TIME_KILLER_45S', 'TIME_KILLER_2M', 'TIME_KILLER_5M', 'DAILY_CHALLENGE', 'SOLO_CATEGORY'];
     }
 
     function isValidDuelStatus(status) {
@@ -40,6 +40,7 @@ service cloud.firestore {
              data.bestScore45s is int && data.bestScore45s >= 0 && data.bestScore45s <= 1000000 &&
              data.bestScore2m is int && data.bestScore2m >= 0 && data.bestScore2m <= 1000000 &&
              data.bestScore5m is int && data.bestScore5m >= 0 && data.bestScore5m <= 1000000 &&
+             (!('bestScoreSolo' in data) || (data.bestScoreSolo is int && data.bestScoreSolo >= 0 && data.bestScoreSolo <= 1000000)) &&
              data.totalScore is int && data.totalScore >= 0 && data.totalScore <= 100000000 &&
              data.totalWordsFound is int && data.totalWordsFound >= 0 && data.totalWordsFound <= 10000000 &&
              data.gamesPlayed is int && data.gamesPlayed >= 0 && data.gamesPlayed <= 1000000 &&
@@ -57,7 +58,7 @@ service cloud.firestore {
              data.wordsFoundCount is int && data.wordsFoundCount >= 0 && data.wordsFoundCount <= 1000 &&
              data.totalPossibleWords is int && data.totalPossibleWords >= 1 && data.totalPossibleWords <= 1000 &&
              data.letters is string && data.letters.size() >= 4 && data.letters.size() <= 16 &&
-             data.durationSeconds is int && data.durationSeconds >= 1 && data.durationSeconds <= 600 &&
+             data.durationSeconds is int && data.durationSeconds >= 1 && data.durationSeconds <= 86400 &&
              (!('challengeDate' in data) || (data.challengeDate is string && data.challengeDate.size() <= 20)) &&
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
@@ -87,6 +88,7 @@ service cloud.firestore {
              data.participantUids[1] == data.opponentId &&
              isValidDuelStatus(data.status) &&
              data.modeId is string && data.modeId in ['TIME_KILLER_45S', 'TIME_KILLER_2M'] &&
+             (!('categoryId' in data) || (data.categoryId is string && data.categoryId.size() <= 40)) &&
              data.durationSeconds is int && data.durationSeconds in [45, 120] &&
              data.boardSeed is int &&
              data.challengerScore is int && data.challengerScore >= 0 && data.challengerScore <= 1000000 &&
@@ -117,7 +119,7 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'displayName', 'bestScore45s', 'bestScore2m',
-                         'bestScore5m', 'totalScore', 'totalWordsFound',
+                         'bestScore5m', 'bestScoreSolo', 'totalScore', 'totalWordsFound',
                          'gamesPlayed', 'dailyStreak', 'lastDailyDate', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserProfile(incoming());
@@ -130,8 +132,8 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'displayName', 'bestScore45s', 'bestScore2m', 'bestScore5m',
-                         'totalScore', 'totalWordsFound', 'gamesPlayed', 'dailyStreak',
-                         'lastDailyDate', 'updatedAt'
+                         'bestScoreSolo', 'totalScore', 'totalWordsFound', 'gamesPlayed',
+                         'dailyStreak', 'lastDailyDate', 'updatedAt'
                        ]);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
@@ -163,7 +165,7 @@ service cloud.firestore {
       // Public non-PII leaderboard entries; list enforces valid mode filter so queries must scope by mode
       allow get: if isSignedIn() && isValidId(entryId);
       allow list: if isSignedIn() &&
-                     resource.data.mode in ['TIME_KILLER_45S', 'TIME_KILLER_2M', 'TIME_KILLER_5M', 'DAILY_CHALLENGE'];
+                     resource.data.mode in ['TIME_KILLER_45S', 'TIME_KILLER_2M', 'TIME_KILLER_5M', 'DAILY_CHALLENGE', 'SOLO_CATEGORY'];
 
       allow create: if isSignedIn() &&
                        isValidId(entryId) &&
@@ -201,11 +203,6 @@ service cloud.firestore {
                        isValidId(challengeId) &&
                        incoming().challengerId == request.auth.uid &&
                        incoming().status == 'PENDING' &&
-                       incoming().challengerScore == 0 &&
-                       incoming().challengerWords == 0 &&
-                       incoming().challengerBoards == 0 &&
-                       incoming().challengerLastWord == '' &&
-                       incoming().challengerDone == false &&
                        incoming().opponentScore == 0 &&
                        incoming().opponentWords == 0 &&
                        incoming().opponentBoards == 0 &&
@@ -220,7 +217,7 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'challengerId', 'challengerName', 'opponentId', 'opponentName',
-                         'participantUids', 'status', 'modeId', 'durationSeconds', 'boardSeed',
+                         'participantUids', 'status', 'modeId', 'categoryId', 'durationSeconds', 'boardSeed',
                          'challengerScore', 'challengerWords', 'challengerBoards', 'challengerLastWord', 'challengerDone',
                          'opponentScore', 'opponentWords', 'opponentBoards', 'opponentLastWord', 'opponentDone',
                          'createdAt', 'updatedAt'
@@ -260,7 +257,7 @@ service cloud.firestore {
                              'opponentLastWord', 'opponentDone', 'updatedAt'
                            ]) &&
                            (
-                             (existing().status == 'PENDING' && incoming().status in ['ACTIVE', 'DECLINED']) ||
+                             (existing().status == 'PENDING' && incoming().status in ['ACTIVE', 'COMPLETED', 'DECLINED']) ||
                              (existing().status == 'ACTIVE' && incoming().status in ['ACTIVE', 'COMPLETED']) ||
                              (existing().status == 'COMPLETED' && incoming().status == 'COMPLETED')
                            )

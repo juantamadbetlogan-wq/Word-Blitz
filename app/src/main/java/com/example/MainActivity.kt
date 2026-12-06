@@ -1,5 +1,6 @@
 package com.example
 
+import android.app.Activity
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -28,9 +29,9 @@ import com.example.engine.PuzzleEngine
 import com.example.ui.screens.AuthGateScreen
 import com.example.ui.screens.GamePlayScreen
 import com.example.ui.screens.HomeHubScreen
-import com.example.ui.screens.SplitScreenDuelScreen
 import com.example.ui.screens.WelcomeScreen
 import com.example.ui.theme.WordRushTheme
+import com.example.util.AdManager
 import com.example.util.NetworkMonitor
 import com.example.viewmodel.WordRushViewModel
 import com.google.firebase.Firebase
@@ -58,6 +59,12 @@ fun WordRushApp() {
 
     val localGameStore = remember(context) { LocalGameStore(context.applicationContext) }
     val networkMonitor = remember(context) { NetworkMonitor(context.applicationContext) }
+    val adManager = remember(context) { AdManager(context.applicationContext) }
+
+    LaunchedEffect(adManager) {
+        adManager.initialize()
+    }
+
     DisposableEffect(networkMonitor) {
         onDispose { networkMonitor.release() }
     }
@@ -146,6 +153,7 @@ fun WordRushApp() {
             )
             WordRushAuthenticatedOrOfflineHost(
                 viewModel = vm,
+                adManager = adManager,
                 isSignedIn = true,
                 onRequestSignInFromGuest = {},
                 onSignedOut = {
@@ -175,6 +183,7 @@ fun WordRushApp() {
             )
             WordRushAuthenticatedOrOfflineHost(
                 viewModel = vm,
+                adManager = adManager,
                 isSignedIn = false,
                 onRequestSignInFromGuest = { isOfflineGuestMode = false },
                 onSignedOut = {}
@@ -186,39 +195,43 @@ fun WordRushApp() {
 @Composable
 private fun WordRushAuthenticatedOrOfflineHost(
     viewModel: WordRushViewModel,
+    adManager: AdManager,
     isSignedIn: Boolean,
     onRequestSignInFromGuest: () -> Unit,
     onSignedOut: () -> Unit
 ) {
-    val activeDuel by viewModel.activeDuelSession.collectAsStateWithLifecycle()
+    val activity = LocalContext.current as? Activity
     val activeSession by viewModel.activeSession.collectAsStateWithLifecycle()
     val soundEnabled by viewModel.soundEnabled.collectAsStateWithLifecycle()
+    val levelClearedAdSignal by viewModel.levelClearedAdSignal.collectAsStateWithLifecycle()
+    val isRewardedAdReady by adManager.isRewardedAdReady.collectAsStateWithLifecycle()
 
-    val duel = activeDuel
     val session = activeSession
-    if (duel != null) {
-        SplitScreenDuelScreen(
-            duel = duel,
-            soundEnabled = soundEnabled,
-            onToggleSound = viewModel::toggleSound,
-            onSwipeCellChanged = viewModel::onSwipeCellChanged,
-            readDraggedWord = viewModel::readDraggedWord,
-            onSubmitSelection = viewModel::submitDuelSelection,
-            onUseHint = viewModel::useDuelHint,
-            onFinishEarly = viewModel::finishDuelEarly,
-            onExitToHub = viewModel::dismissDuelSession
-        )
-    } else if (session != null) {
+    if (session != null) {
         GamePlayScreen(
             session = session,
             soundEnabled = soundEnabled,
+            levelClearedAdSignal = levelClearedAdSignal,
+            isRewardedAdReady = isRewardedAdReady,
             onToggleSound = viewModel::toggleSound,
             onSwipeCellChanged = viewModel::onSwipeCellChanged,
             readDraggedWord = viewModel::readDraggedWord,
             onSubmitSelection = viewModel::submitSelection,
             onUseHint = viewModel::useHint,
+            onWatchHintAd = {
+                viewModel.pauseForAd()
+                adManager.showRewardedHintAd(
+                    activity = activity,
+                    onRewardEarned = { viewModel.grantAdHintAndResume() },
+                    onUnavailable = { msg -> viewModel.onRewardedAdUnavailable(msg) }
+                )
+            },
+            onShowLevelClearedAd = { onComplete ->
+                adManager.showLevelClearedAd(activity, onComplete)
+            },
+            onLevelAdClosed = viewModel::onLevelClearedAdClosed,
             onFinishEarly = viewModel::finishRoundEarly,
-            onPlayAgain = viewModel::startNewGame,
+            onPlayAgain = { mode -> viewModel.startNewGame(mode) },
             onExitToHub = viewModel::dismissSession
         )
     } else {

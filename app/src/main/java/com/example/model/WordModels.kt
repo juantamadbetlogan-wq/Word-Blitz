@@ -34,6 +34,13 @@ enum class GameMode(
         durationSeconds = 300,
         subtitle = "Clear as many grids as possible in 5 minutes"
     ),
+    SOLO_CATEGORY(
+        id = "SOLO_CATEGORY",
+        title = "Solo Category",
+        shortLabel = "Solo",
+        durationSeconds = 0,
+        subtitle = "Untimed category levels — clear boards without limit"
+    ),
     DAILY_CHALLENGE(
         id = "DAILY_CHALLENGE",
         title = "Daily Challenge",
@@ -45,6 +52,30 @@ enum class GameMode(
     companion object {
         fun fromId(raw: String?): GameMode {
             return entries.firstOrNull { it.id == raw } ?: TIME_KILLER_45S
+        }
+    }
+}
+
+enum class WordCategory(
+    val id: String,
+    val displayName: String,
+    val description: String
+) {
+    ALL("ALL", "All Topics", "Mixed word search across every category"),
+    ANIMALS("ANIMALS", "Animals", "Wildlife, birds, jungle & ocean creatures"),
+    GEOGRAPHY("GEOGRAPHY", "Geography", "Rivers, canyons, oceans & landforms"),
+    SPACE("SPACE", "Space", "Planets, stars, orbits & deep cosmos"),
+    FOOD("FOOD", "Food", "Fruits, spices, baked treats & kitchen"),
+    SPORTS("SPORTS", "Sports", "Games, matches, arenas & champions"),
+    SCIENCE("SCIENCE", "Science", "Atoms, labs, energy & discovery"),
+    MUSIC("MUSIC", "Music", "Instruments, rhythm, chords & melody");
+
+    companion object {
+        val selectableTopics: List<WordCategory>
+            get() = entries.filter { it != ALL }
+
+        fun fromId(raw: String?): WordCategory {
+            return entries.firstOrNull { it.id == raw } ?: ALL
         }
     }
 }
@@ -64,6 +95,7 @@ data class UserProfile(
     val bestScore45s: Long = 0L,
     val bestScore2m: Long = 0L,
     val bestScore5m: Long = 0L,
+    val bestScoreSolo: Long = 0L,
     val totalScore: Long = 0L,
     val totalWordsFound: Long = 0L,
     val gamesPlayed: Long = 0L,
@@ -110,6 +142,7 @@ data class LocalRunRecord(
     val totalPossibleWords: Int,
     val letters: String,
     val durationSeconds: Int,
+    val categoryId: String = WordCategory.ALL.id,
     val challengeDate: String? = null,
     val timestampMillis: Long = System.currentTimeMillis()
 )
@@ -118,11 +151,13 @@ data class LocalPlayerStats(
     val bestScore45s: Int = 0,
     val bestScore2m: Int = 0,
     val bestScore5m: Int = 0,
+    val bestScoreSolo: Int = 0,
     val totalScore: Int = 0,
     val totalWordsFound: Int = 0,
     val gamesPlayed: Int = 0,
     val dailyStreak: Int = 0,
     val lastDailyDate: String? = null,
+    val categoryClears: Map<String, Int> = emptyMap(),
     val recentRuns: List<LocalRunRecord> = emptyList(),
     val pendingSyncRuns: List<LocalRunRecord> = emptyList()
 )
@@ -153,6 +188,7 @@ data class PlacedWord(
 data class WordSearchBoard(
     val boardId: String,
     val themeName: String,
+    val category: WordCategory = WordCategory.ALL,
     val rows: Int,
     val cols: Int,
     val grid: List<List<Char>>,
@@ -167,6 +203,7 @@ fun defaultHintsForMode(mode: GameMode): Int = when (mode) {
     GameMode.TIME_KILLER_45S -> 1
     GameMode.TIME_KILLER_2M -> 2
     GameMode.TIME_KILLER_5M -> 3
+    GameMode.SOLO_CATEGORY -> 2
     GameMode.DAILY_CHALLENGE -> 2
 }
 
@@ -195,6 +232,7 @@ data class DuelChallenge(
     val participantUids: List<String> = emptyList(),
     val status: String = DuelStatus.PENDING.name,
     val modeId: String = GameMode.TIME_KILLER_45S.id,
+    val categoryId: String = WordCategory.ALL.id,
     val durationSeconds: Long = 45L,
     val boardSeed: Long = 0L,
     val challengerScore: Long = 0L,
@@ -216,5 +254,7 @@ data class DuelChallenge(
 
     val parsedMode: GameMode
         get() = GameMode.fromId(modeId)
-}
 
+    val parsedCategory: WordCategory
+        get() = WordCategory.fromId(categoryId)
+}

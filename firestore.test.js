@@ -263,6 +263,25 @@ test("Leaderboard: filtered mode query succeeds, unfiltered fails, high-score mo
   // Unfiltered query rejected
   await assertFails(bobDb.collection("leaderboard").get());
 
+  await assertSucceeds(
+    aliceDb.collection("leaderboard").doc(`${ALICE_UID}_SOLO_CATEGORY`).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      mode: "SOLO_CATEGORY",
+      score: 680,
+      wordsFoundCount: 18,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    bobDb
+      .collection("leaderboard")
+      .where("mode", "==", "SOLO_CATEGORY")
+      .get()
+  );
+
   // Tampered future timestamp rejected
   await assertFails(
     bobDb.collection("leaderboard").doc(`${BOB_UID}_TIME_KILLER_45S`).set({
@@ -277,16 +296,16 @@ test("Leaderboard: filtered mode query succeeds, unfiltered fails, high-score mo
   );
 });
 
-test("Duel challenges: participant scoping, accept/progress updates, and cross-user tampering denial", async () => {
+test("Async Challenge Mode: 2-write flow, participant scoping, and cross-user tampering denial", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const eveDb = testEnv.authenticatedContext("eve_789").firestore();
   const created = new Date(Date.now() - 5000);
-  const duelId = "duel_alice_bob_1";
+  const challengeId = "challenge_alice_bob_1";
 
-  // Challenger Alice creates PENDING duel with Bob
+  // Write #1: Challenger Alice plays locally and posts completed score as PENDING challenge for Bob
   await assertSucceeds(
-    aliceDb.collection("duel_challenges").doc(duelId).set({
+    aliceDb.collection("duel_challenges").doc(challengeId).set({
       challengerId: ALICE_UID,
       challengerName: "Alice",
       opponentId: BOB_UID,
@@ -294,13 +313,14 @@ test("Duel challenges: participant scoping, accept/progress updates, and cross-u
       participantUids: [ALICE_UID, BOB_UID],
       status: "PENDING",
       modeId: "TIME_KILLER_45S",
+      categoryId: "ANIMALS",
       durationSeconds: 45,
       boardSeed: 123456,
-      challengerScore: 0,
-      challengerWords: 0,
-      challengerBoards: 0,
-      challengerLastWord: "",
-      challengerDone: false,
+      challengerScore: 420,
+      challengerWords: 7,
+      challengerBoards: 1,
+      challengerLastWord: "FALCON",
+      challengerDone: true,
       opponentScore: 0,
       opponentWords: 0,
       opponentBoards: 0,
@@ -318,43 +338,12 @@ test("Duel challenges: participant scoping, accept/progress updates, and cross-u
       .where("participantUids", "array-contains", BOB_UID)
       .get()
   );
-  await assertFails(eveDb.collection("duel_challenges").doc(duelId).get());
+  await assertFails(eveDb.collection("duel_challenges").doc(challengeId).get());
   await assertFails(eveDb.collection("duel_challenges").get());
-
-  // Opponent Bob accepts -> ACTIVE
-  await assertSucceeds(
-    bobDb.collection("duel_challenges").doc(duelId).update({
-      status: "ACTIVE",
-      startedAt: new Date(Date.now() - 2000),
-      updatedAt: new Date(Date.now() - 2000),
-    })
-  );
-
-  // Alice updates her own score & words; Bob updates his own score & words
-  await assertSucceeds(
-    aliceDb.collection("duel_challenges").doc(duelId).update({
-      challengerScore: 180,
-      challengerWords: 3,
-      challengerBoards: 0,
-      challengerLastWord: "PLANET",
-      challengerDone: false,
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-  await assertSucceeds(
-    bobDb.collection("duel_challenges").doc(duelId).update({
-      opponentScore: 220,
-      opponentWords: 4,
-      opponentBoards: 0,
-      opponentLastWord: "GALAXY",
-      opponentDone: true,
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
 
   // Alice cannot tamper with Bob's opponentScore
   await assertFails(
-    aliceDb.collection("duel_challenges").doc(duelId).update({
+    aliceDb.collection("duel_challenges").doc(challengeId).update({
       opponentScore: 0,
       updatedAt: new Date(Date.now() - 300),
     })
@@ -362,10 +351,24 @@ test("Duel challenges: participant scoping, accept/progress updates, and cross-u
 
   // Non-participant Eve cannot update
   await assertFails(
-    eveDb.collection("duel_challenges").doc(duelId).update({
+    eveDb.collection("duel_challenges").doc(challengeId).update({
       challengerScore: 9999,
       updatedAt: new Date(Date.now() - 200),
     })
   );
+
+  // Write #2: Opponent Bob plays locally on the same seed and completes PENDING -> COMPLETED in 1 write
+  await assertSucceeds(
+    bobDb.collection("duel_challenges").doc(challengeId).update({
+      status: "COMPLETED",
+      opponentScore: 510,
+      opponentWords: 9,
+      opponentBoards: 1,
+      opponentLastWord: "PANTHER",
+      opponentDone: true,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
 });
+
 

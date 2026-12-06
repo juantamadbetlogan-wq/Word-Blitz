@@ -25,6 +25,10 @@
           "type": "integer",
           "description": "Best score in 5-minute Time Killer mode."
         },
+        "bestScoreSolo": {
+          "type": "integer",
+          "description": "Best score in Solo Category mode."
+        },
         "totalScore": {
           "type": "integer",
           "description": "Cumulative score across all completed runs."
@@ -81,7 +85,7 @@
         },
         "mode": {
           "type": "string",
-          "enum": ["TIME_KILLER_45S", "TIME_KILLER_2M", "TIME_KILLER_5M", "DAILY_CHALLENGE"],
+          "enum": ["TIME_KILLER_45S", "TIME_KILLER_2M", "TIME_KILLER_5M", "DAILY_CHALLENGE", "SOLO_CATEGORY"],
           "description": "Game mode identifier."
         },
         "score": {
@@ -140,7 +144,7 @@
         },
         "mode": {
           "type": "string",
-          "enum": ["TIME_KILLER_45S", "TIME_KILLER_2M", "TIME_KILLER_5M", "DAILY_CHALLENGE"],
+          "enum": ["TIME_KILLER_45S", "TIME_KILLER_2M", "TIME_KILLER_5M", "DAILY_CHALLENGE", "SOLO_CATEGORY"],
           "description": "Game mode for this leaderboard entry."
         },
         "score": {
@@ -197,6 +201,10 @@
         "modeId": {
           "type": "string",
           "enum": ["TIME_KILLER_45S", "TIME_KILLER_2M"]
+        },
+        "categoryId": {
+          "type": "string",
+          "description": "Word category selected for the challenge."
         },
         "durationSeconds": { "type": "integer" },
         "boardSeed": { "type": "integer" },

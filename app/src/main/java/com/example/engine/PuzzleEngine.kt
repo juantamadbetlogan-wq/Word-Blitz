@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.model.GameMode
 import com.example.model.GridCell
 import com.example.model.PlacedWord
+import com.example.model.WordCategory
 import com.example.model.WordSearchBoard
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -23,13 +24,49 @@ class PuzzleEngine(context: Context) {
     fun generateTimeKillerBoard(
         gridSize: Int,
         wordCount: Int,
+        category: WordCategory = WordCategory.ALL,
         seed: Long = System.nanoTime()
     ): WordSearchBoard {
         val rng = Random(seed)
-        val theme = THEMED_POOLS[rng.nextInt(THEMED_POOLS.size)]
+        val resolvedCategory = if (category == WordCategory.ALL) {
+            val topics = WordCategory.selectableTopics
+            topics[rng.nextInt(topics.size)]
+        } else {
+            category
+        }
         return buildWordSearchGrid(
-            themeName = theme.first,
-            candidateWords = theme.second,
+            themeName = resolvedCategory.displayName,
+            category = resolvedCategory,
+            candidateWords = wordsForCategory(resolvedCategory),
+            rows = gridSize,
+            cols = gridSize,
+            targetWordCount = wordCount,
+            rng = rng,
+            challengeDate = null
+        )
+    }
+
+    fun generateSoloBoard(
+        category: WordCategory,
+        levelNumber: Int,
+        seed: Long = System.nanoTime()
+    ): WordSearchBoard {
+        val rng = Random(seed)
+        val resolvedCategory = if (category == WordCategory.ALL) {
+            val topics = WordCategory.selectableTopics
+            topics[(levelNumber - 1).coerceAtLeast(0) % topics.size]
+        } else {
+            category
+        }
+        val (gridSize, wordCount) = when {
+            levelNumber <= 2 -> 8 to 6
+            levelNumber <= 5 -> 9 to 8
+            else -> 10 to 10
+        }
+        return buildWordSearchGrid(
+            themeName = resolvedCategory.displayName,
+            category = resolvedCategory,
+            candidateWords = wordsForCategory(resolvedCategory),
             rows = gridSize,
             cols = gridSize,
             targetWordCount = wordCount,
@@ -39,12 +76,14 @@ class PuzzleEngine(context: Context) {
     }
 
     fun generateDailyBoard(dateString: String = todayDateString()): WordSearchBoard {
+        val topics = WordCategory.selectableTopics
         val hash = abs(dateString.hashCode())
-        val theme = THEMED_POOLS[hash % THEMED_POOLS.size]
+        val category = topics[hash % topics.size]
         val rng = Random(dateString.hashCode().toLong() * 31L + 17L)
         return buildWordSearchGrid(
-            themeName = theme.first,
-            candidateWords = theme.second,
+            themeName = category.displayName,
+            category = category,
+            candidateWords = wordsForCategory(category),
             rows = 9,
             cols = 9,
             targetWordCount = 8,
@@ -53,20 +92,28 @@ class PuzzleEngine(context: Context) {
         )
     }
 
-    fun generateDuelBoard(
+    fun generateChallengeBoard(
         mode: GameMode,
+        category: WordCategory,
         boardSeed: Long,
         boardIndex: Int
     ): WordSearchBoard {
         val gridSize = if (mode == GameMode.TIME_KILLER_45S) 8 else 9
         val wordCount = if (mode == GameMode.TIME_KILLER_45S) 6 else 8
-        val combinedSeed = boardSeed * 6364136223846793005L + boardIndex.toLong() * 1442695040888963407L + 97L
+        val combinedSeed =
+            boardSeed * 6364136223846793005L + boardIndex.toLong() * 1442695040888963407L + 97L
         val rng = Random(combinedSeed)
-        val themeIndex = ((abs(boardSeed % THEMED_POOLS.size).toInt() + boardIndex) % THEMED_POOLS.size)
-        val theme = THEMED_POOLS[themeIndex]
+        val topics = WordCategory.selectableTopics
+        val resolvedCategory = if (category == WordCategory.ALL) {
+            val idx = (abs(boardSeed % topics.size).toInt() + boardIndex) % topics.size
+            topics[idx]
+        } else {
+            category
+        }
         return buildWordSearchGrid(
-            themeName = theme.first,
-            candidateWords = theme.second,
+            themeName = resolvedCategory.displayName,
+            category = resolvedCategory,
+            candidateWords = wordsForCategory(resolvedCategory),
             rows = gridSize,
             cols = gridSize,
             targetWordCount = wordCount,
@@ -77,6 +124,7 @@ class PuzzleEngine(context: Context) {
 
     private fun buildWordSearchGrid(
         themeName: String,
+        category: WordCategory,
         candidateWords: List<String>,
         rows: Int,
         cols: Int,
@@ -113,6 +161,7 @@ class PuzzleEngine(context: Context) {
         return WordSearchBoard(
             boardId = UUID.randomUUID().toString(),
             themeName = themeName,
+            category = category,
             rows = rows,
             cols = cols,
             grid = grid.map { row -> row.toList() },
@@ -138,7 +187,6 @@ class PuzzleEngine(context: Context) {
             }
         }.shuffled(rng)
 
-        // Prefer placements that overlap an existing letter at least once for a real crossword feel
         var fallback: PlacedWord? = null
         for ((dr, dc) in dirs) {
             for ((startR, startC) in positions) {
@@ -210,36 +258,55 @@ class PuzzleEngine(context: Context) {
         return base + bonus
     }
 
+    private fun wordsForCategory(category: WordCategory): List<String> {
+        return CATEGORY_WORDS[category] ?: CATEGORY_WORDS.values.flatten()
+    }
+
     companion object {
         private const val EMPTY = '\u0000'
         private const val WEIGHTED_ALPHABET =
             "AAAAAAAAABBCCDDDDEEEEEEEEEEEEFFGGGHHIIIIIIIIIJKLLLLMMNNNNNNOOOOOOOOPPQRRRRRRSSSSSSTTTTTTUUUUVVWWXYYZ"
 
-        // Horizontal, vertical, and diagonal in all 8 directions (preferring readable forward directions slightly)
         private val DIRECTIONS = listOf(
-            0 to 1,   // right
-            1 to 0,   // down
-            1 to 1,   // down-right
-            -1 to 1,  // up-right
-            0 to -1,  // left
-            -1 to 0,  // up
-            1 to -1,  // down-left
-            -1 to -1  // up-left
+            0 to 1,
+            1 to 0,
+            1 to 1,
+            -1 to 1,
+            0 to -1,
+            -1 to 0,
+            1 to -1,
+            -1 to -1
         )
 
-        private val THEMED_POOLS: List<Pair<String, List<String>>> = listOf(
-            "WordPlay" to listOf("SEARCH", "WORD", "PLAY", "GAME", "LIKE", "ENJOY", "LOVE", "HINT", "FIND", "GRID", "TILE", "RUSH"),
-            "Cosmos" to listOf("PLANET", "GALAXY", "STAR", "COMET", "ORBIT", "MOON", "SOLAR", "NEBULA", "METEOR", "COSMOS", "NOVA", "SPACE"),
-            "Ocean" to listOf("OCEAN", "WHALE", "CORAL", "WAVE", "SHARK", "TIDE", "REEF", "SHELL", "ANCHOR", "DOLPHIN", "PEARL", "COAST"),
-            "Nature" to listOf("FOREST", "RIVER", "CANYON", "MEADOW", "LEAF", "BLOOM", "TRAIL", "VALLEY", "PEAK", "CEDAR", "STREAM", "MOSS"),
-            "Weather" to listOf("STORM", "BREEZE", "CLOUD", "RAIN", "THUNDER", "FROST", "SUNNY", "MIST", "SLEET", "WIND", "HAIL", "SHINE"),
-            "Kitchen" to listOf("BAKE", "ROAST", "SPICE", "TOAST", "PLATE", "SPOON", "CREAM", "HONEY", "BREAD", "FRUIT", "SAUCE", "SUGAR"),
-            "Travel" to listOf("TRAIN", "FLIGHT", "BRIDGE", "HARBOR", "HOTEL", "TICKET", "ROUTE", "MAP", "ISLAND", "COMPASS", "CITY", "TOUR"),
-            "Music" to listOf("RHYTHM", "CHORD", "PIANO", "GUITAR", "TEMPO", "MELODY", "SONG", "BEAT", "FLUTE", "DRUM", "VIOLIN", "NOTE"),
-            "Gems" to listOf("CRYSTAL", "AMBER", "RUBY", "PEARL", "EMERALD", "GOLD", "SILVER", "JADE", "OPAL", "TOPAZ", "QUARTZ", "JEWEL"),
-            "Animals" to listOf("TIGER", "EAGLE", "PANDA", "OTTER", "FALCON", "WOLF", "ZEBRA", "KOALA", "LION", "HAWK", "DEER", "FOX"),
-            "Castle" to listOf("CASTLE", "CROWN", "KNIGHT", "SHIELD", "TOWER", "MOAT", "THRONE", "BANNER", "ROYAL", "SWORD", "CREST", "KING"),
-            "Arcade" to listOf("SCORE", "LEVEL", "BONUS", "QUEST", "SPEED", "TIMER", "WINNER", "STREAK", "ARCADE", "POWER", "BADGE", "FLASH")
+        private val CATEGORY_WORDS: Map<WordCategory, List<String>> = mapOf(
+            WordCategory.ANIMALS to listOf(
+                "TIGER", "EAGLE", "PANDA", "OTTER", "FALCON", "WOLF", "ZEBRA", "KOALA",
+                "LION", "HAWK", "DEER", "FOX", "WHALE", "SHARK", "DOLPHIN", "PANTHER"
+            ),
+            WordCategory.GEOGRAPHY to listOf(
+                "RIVER", "CANYON", "ISLAND", "VALLEY", "OCEAN", "DESERT", "GLACIER", "SUMMIT",
+                "HARBOR", "DELTA", "FOREST", "FJORD", "PLATEAU", "CORAL", "COAST", "VOLCANO"
+            ),
+            WordCategory.SPACE to listOf(
+                "PLANET", "GALAXY", "STAR", "COMET", "ORBIT", "MOON", "SOLAR", "NEBULA",
+                "METEOR", "COSMOS", "NOVA", "SPACE", "SATURN", "ECLIPSE", "QUASAR", "ROCKET"
+            ),
+            WordCategory.FOOD to listOf(
+                "MANGO", "ROAST", "SPICE", "TOAST", "PASTA", "BREAD", "HONEY", "CREAM",
+                "APPLE", "BERRY", "SAUCE", "SUGAR", "PIZZA", "OLIVE", "MELON", "NOODLE"
+            ),
+            WordCategory.SPORTS to listOf(
+                "SOCCER", "TENNIS", "HOCKEY", "SPRINT", "TROPHY", "GOAL", "COACH", "MEDAL",
+                "BOXING", "GOLF", "ROWING", "SURFING", "RELAY", "ARENA", "PITCH", "VOLLEY"
+            ),
+            WordCategory.SCIENCE to listOf(
+                "ATOM", "PROTON", "ENERGY", "LASER", "PRISM", "MAGNET", "CELL", "OXYGEN",
+                "GRAVITY", "QUARTZ", "FOSSIL", "GENOME", "NEURON", "PHOTON", "SOLAR", "ORBITAL"
+            ),
+            WordCategory.MUSIC to listOf(
+                "RHYTHM", "CHORD", "PIANO", "GUITAR", "TEMPO", "MELODY", "SONG", "BEAT",
+                "FLUTE", "DRUM", "VIOLIN", "NOTE", "CELLO", "CHORUS", "TRUMPET", "SONATA"
+            )
         )
     }
 }

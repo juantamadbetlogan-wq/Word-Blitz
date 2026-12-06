@@ -17,6 +17,7 @@ import com.example.model.LocalRunRecord
 import com.example.model.PlacedWord
 import com.example.model.UiState
 import com.example.model.UserProfile
+import com.example.model.WordCategory
 import com.example.model.WordSearchBoard
 import com.example.model.defaultHintsForMode
 import com.example.util.SoundEffects
@@ -38,13 +39,27 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import kotlin.math.abs
+
+data class ChallengeSessionInfo(
+    val challengeId: String? = null, // null when Challenger is creating; non-null when Opponent responds
+    val isChallenger: Boolean,
+    val opponentId: String,
+    val opponentName: String,
+    val boardSeed: Long,
+    val targetScoreToBeat: Int? = null,
+    val targetWordsToBeat: Int = 0,
+    val targetBoardsToBeat: Int = 0
+)
 
 data class GameSessionState(
     val mode: GameMode,
+    val category: WordCategory,
     val board: WordSearchBoard,
     val foundWords: List<PlacedWord> = emptyList(),
     val hintedCell: GridCell? = null,
     val hintsRemaining: Int = defaultHintsForMode(mode),
+    val levelNumber: Int = 1,
     val boardsCleared: Int = 0,
     val totalWordsFoundInRun: Int = 0,
     val totalWordsInRun: Int = 0,
@@ -52,46 +67,20 @@ data class GameSessionState(
     val comboStreak: Int = 0,
     val remainingSeconds: Int,
     val totalSeconds: Int,
+    val elapsedSeconds: Int = 0,
+    val isPausedForAd: Boolean = false,
     val isFinished: Boolean = false,
     val timeBonusAwarded: Int = 0,
     val feedbackText: String? = null,
     val isFeedbackPositive: Boolean = true,
-    val isNewPersonalBest: Boolean = false
+    val isNewPersonalBest: Boolean = false,
+    val challengeInfo: ChallengeSessionInfo? = null
 ) {
     val foundWordNames: Set<String>
         get() = foundWords.map { it.word }.toSet()
-}
 
-data class DuelSessionState(
-    val challengeId: String,
-    val mode: GameMode,
-    val boardSeed: Long,
-    val isChallenger: Boolean,
-    val myName: String,
-    val opponentName: String,
-    val board: WordSearchBoard,
-    val opponentBoard: WordSearchBoard,
-    val foundWords: List<PlacedWord> = emptyList(),
-    val hintedCell: GridCell? = null,
-    val hintsRemaining: Int = defaultHintsForMode(mode),
-    val myBoardsCleared: Int = 0,
-    val myWordsFoundInRun: Int = 0,
-    val myTotalWordsInRun: Int = 0,
-    val myScore: Int = 0,
-    val myComboStreak: Int = 0,
-    val opponentScore: Int = 0,
-    val opponentWords: Int = 0,
-    val opponentBoards: Int = 0,
-    val opponentLastWord: String = "",
-    val opponentDone: Boolean = false,
-    val remainingSeconds: Int,
-    val totalSeconds: Int,
-    val isFinished: Boolean = false,
-    val feedbackText: String? = null,
-    val isFeedbackPositive: Boolean = true
-) {
-    val foundWordNames: Set<String>
-        get() = foundWords.map { it.word }.toSet()
+    val isUntimed: Boolean
+        get() = mode == GameMode.SOLO_CATEGORY
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -201,7 +190,7 @@ class WordRushViewModel(
                         .filterIsInstance<FirebaseFirestoreException>()
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
-                    Log.w(TAG, "Error observing duel challenges", firestoreError ?: error)
+                    Log.w(TAG, "Error observing challenges", firestoreError ?: error)
                     emit(emptyList())
                 }
                 .stateIn(
@@ -216,19 +205,21 @@ class WordRushViewModel(
     private val _selectedTimeKillerMode = MutableStateFlow(GameMode.TIME_KILLER_45S)
     val selectedTimeKillerMode: StateFlow<GameMode> = _selectedTimeKillerMode.asStateFlow()
 
+    private val _selectedCategory = MutableStateFlow(WordCategory.ALL)
+    val selectedCategory: StateFlow<WordCategory> = _selectedCategory.asStateFlow()
+
     private val _activeSession = MutableStateFlow<GameSessionState?>(null)
     val activeSession: StateFlow<GameSessionState?> = _activeSession.asStateFlow()
 
-    private val _activeDuelSession = MutableStateFlow<DuelSessionState?>(null)
-    val activeDuelSession: StateFlow<DuelSessionState?> = _activeDuelSession.asStateFlow()
+    // Incremented every time a board/level is cleared to trigger an interstitial ad safely
+    private val _levelClearedAdSignal = MutableStateFlow(0L)
+    val levelClearedAdSignal: StateFlow<Long> = _levelClearedAdSignal.asStateFlow()
 
     private val _syncMessage = MutableStateFlow<String?>(null)
     val syncMessage: StateFlow<String?> = _syncMessage.asStateFlow()
 
     private var timerJob: Job? = null
-    private var duelTimerJob: Job? = null
-    private val notifiedInviteIds = mutableSetOf<String>()
-    private val launchedDuelIds = mutableSetOf<String>()
+    private val notifiedChallengeIds = mutableSetOf<String>()
 
     init {
         viewModelScope.launch {
@@ -253,59 +244,15 @@ class WordRushViewModel(
             }
             viewModelScope.launch {
                 duelChallenges.collect { challenges ->
-                    handleDuelChallengeUpdates(challenges, currentUserId)
+                    challenges
+                        .filter { it.opponentId == currentUserId && it.parsedStatus == DuelStatus.PENDING }
+                        .forEach { invite ->
+                            if (notifiedChallengeIds.add(invite.id)) {
+                                soundEffects.playChallengeInvite()
+                            }
+                        }
                 }
             }
-        }
-    }
-
-    private fun handleDuelChallengeUpdates(challenges: List<DuelChallenge>, uid: String) {
-        // 1. Play chime for newly received incoming PENDING invites
-        challenges
-            .filter { it.opponentId == uid && it.parsedStatus == DuelStatus.PENDING }
-            .forEach { invite ->
-                if (notifiedInviteIds.add(invite.id)) {
-                    soundEffects.playChallengeInvite()
-                }
-            }
-
-        // 2. Sync active duel session with opponent's live Firestore updates
-        val currentDuel = _activeDuelSession.value
-        if (currentDuel != null) {
-            val updatedDoc = challenges.firstOrNull { it.id == currentDuel.challengeId }
-            if (updatedDoc != null) {
-                val oppScore = if (currentDuel.isChallenger) updatedDoc.opponentScore.toInt() else updatedDoc.challengerScore.toInt()
-                val oppWords = if (currentDuel.isChallenger) updatedDoc.opponentWords.toInt() else updatedDoc.challengerWords.toInt()
-                val oppBoards = if (currentDuel.isChallenger) updatedDoc.opponentBoards.toInt() else updatedDoc.challengerBoards.toInt()
-                val oppLastWord = if (currentDuel.isChallenger) updatedDoc.opponentLastWord else updatedDoc.challengerLastWord
-                val oppDone = if (currentDuel.isChallenger) updatedDoc.opponentDone else updatedDoc.challengerDone
-
-                val oppBoard = if (oppBoards != currentDuel.opponentBoards) {
-                    puzzleEngine.generateDuelBoard(currentDuel.mode, currentDuel.boardSeed, oppBoards)
-                } else {
-                    currentDuel.opponentBoard
-                }
-
-                _activeDuelSession.update { state ->
-                    state?.copy(
-                        opponentScore = oppScore,
-                        opponentWords = oppWords,
-                        opponentBoards = oppBoards,
-                        opponentBoard = oppBoard,
-                        opponentLastWord = oppLastWord,
-                        opponentDone = oppDone
-                    )
-                }
-            }
-            return
-        }
-
-        // 3. Auto-launch when an invited/created challenge transitions to ACTIVE
-        val readyDuel = challenges.firstOrNull {
-            it.parsedStatus == DuelStatus.ACTIVE && it.id !in launchedDuelIds
-        }
-        if (readyDuel != null && _activeSession.value == null) {
-            startDuelSession(readyDuel, uid)
         }
     }
 
@@ -325,9 +272,13 @@ class WordRushViewModel(
     }
 
     fun selectTimeKillerMode(mode: GameMode) {
-        if (mode != GameMode.DAILY_CHALLENGE) {
+        if (mode != GameMode.DAILY_CHALLENGE && mode != GameMode.SOLO_CATEGORY) {
             _selectedTimeKillerMode.value = mode
         }
+    }
+
+    fun selectCategory(category: WordCategory) {
+        _selectedCategory.value = category
     }
 
     fun selectLeaderboardMode(mode: GameMode) {
@@ -338,28 +289,157 @@ class WordRushViewModel(
         _syncMessage.value = null
     }
 
-    // --- Solo Gameplay ---
+    // --- Standard, Solo Category & Daily Gameplay ---
 
-    fun startNewGame(mode: GameMode) {
-        if (_activeDuelSession.value != null) return
+    fun startNewGame(mode: GameMode, category: WordCategory = _selectedCategory.value) {
         timerJob?.cancel()
-        val board = createBoardForMode(mode)
+        val effectiveCategory = if (mode == GameMode.DAILY_CHALLENGE) WordCategory.ALL else category
+        val board = createBoard(mode, effectiveCategory, levelNumber = 1, challengeInfo = null, boardIndex = 0)
         _activeSession.value = GameSessionState(
             mode = mode,
+            category = effectiveCategory,
             board = board,
             hintsRemaining = defaultHintsForMode(mode),
+            levelNumber = 1,
             totalWordsInRun = board.placedWords.size,
             remainingSeconds = mode.durationSeconds,
-            totalSeconds = mode.durationSeconds
+            totalSeconds = mode.durationSeconds,
+            elapsedSeconds = 0
         )
         startTimer()
     }
 
-    private fun createBoardForMode(mode: GameMode): WordSearchBoard {
+    // --- Low-Cost Async Challenge Mode (2 Firestore writes total) ---
+
+    fun startOutgoingChallenge(
+        opponent: LeaderboardEntry,
+        mode: GameMode,
+        category: WordCategory
+    ) {
+        if (currentUserId.isNullOrBlank() || opponent.userId.isBlank() || opponent.userId == currentUserId) {
+            return
+        }
+        timerJob?.cancel()
+        val challengeMode = if (mode == GameMode.TIME_KILLER_2M) GameMode.TIME_KILLER_2M else GameMode.TIME_KILLER_45S
+        val boardSeed = abs(System.nanoTime() xor System.currentTimeMillis())
+        val challengeInfo = ChallengeSessionInfo(
+            challengeId = null,
+            isChallenger = true,
+            opponentId = opponent.userId,
+            opponentName = opponent.displayName,
+            boardSeed = boardSeed
+        )
+        val board = puzzleEngine.generateChallengeBoard(
+            mode = challengeMode,
+            category = category,
+            boardSeed = boardSeed,
+            boardIndex = 0
+        )
+        soundEffects.playBoardCleared()
+        _activeSession.value = GameSessionState(
+            mode = challengeMode,
+            category = category,
+            board = board,
+            hintsRemaining = defaultHintsForMode(challengeMode),
+            levelNumber = 1,
+            totalWordsInRun = board.placedWords.size,
+            remainingSeconds = challengeMode.durationSeconds,
+            totalSeconds = challengeMode.durationSeconds,
+            elapsedSeconds = 0,
+            challengeInfo = challengeInfo
+        )
+        startTimer()
+    }
+
+    fun playIncomingChallenge(challenge: DuelChallenge) {
+        val uid = currentUserId ?: return
+        if (challenge.id.isBlank() || challenge.opponentId != uid) return
+        timerJob?.cancel()
+
+        val challengeMode = challenge.parsedMode
+        val category = challenge.parsedCategory
+        val challengeInfo = ChallengeSessionInfo(
+            challengeId = challenge.id,
+            isChallenger = false,
+            opponentId = challenge.challengerId,
+            opponentName = challenge.challengerName,
+            boardSeed = challenge.boardSeed,
+            targetScoreToBeat = challenge.challengerScore.toInt(),
+            targetWordsToBeat = challenge.challengerWords.toInt(),
+            targetBoardsToBeat = challenge.challengerBoards.toInt()
+        )
+        val board = puzzleEngine.generateChallengeBoard(
+            mode = challengeMode,
+            category = category,
+            boardSeed = challenge.boardSeed,
+            boardIndex = 0
+        )
+        val duration = challenge.durationSeconds.toInt().coerceIn(30, 300)
+        soundEffects.playBoardCleared()
+        _activeSession.value = GameSessionState(
+            mode = challengeMode,
+            category = category,
+            board = board,
+            hintsRemaining = defaultHintsForMode(challengeMode),
+            levelNumber = 1,
+            totalWordsInRun = board.placedWords.size,
+            remainingSeconds = duration,
+            totalSeconds = duration,
+            elapsedSeconds = 0,
+            challengeInfo = challengeInfo
+        )
+        startTimer()
+    }
+
+    fun declineChallenge(challenge: DuelChallenge) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            repo.declineDuelChallenge(challenge.id)
+        }
+    }
+
+    fun cancelChallenge(challenge: DuelChallenge) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            repo.cancelDuelChallenge(challenge.id)
+        }
+    }
+
+    private fun createBoard(
+        mode: GameMode,
+        category: WordCategory,
+        levelNumber: Int,
+        challengeInfo: ChallengeSessionInfo?,
+        boardIndex: Int
+    ): WordSearchBoard {
+        if (challengeInfo != null) {
+            return puzzleEngine.generateChallengeBoard(
+                mode = mode,
+                category = category,
+                boardSeed = challengeInfo.boardSeed,
+                boardIndex = boardIndex
+            )
+        }
         return when (mode) {
-            GameMode.TIME_KILLER_45S -> puzzleEngine.generateTimeKillerBoard(gridSize = 8, wordCount = 6)
-            GameMode.TIME_KILLER_2M -> puzzleEngine.generateTimeKillerBoard(gridSize = 9, wordCount = 8)
-            GameMode.TIME_KILLER_5M -> puzzleEngine.generateTimeKillerBoard(gridSize = 10, wordCount = 10)
+            GameMode.TIME_KILLER_45S -> puzzleEngine.generateTimeKillerBoard(
+                gridSize = 8,
+                wordCount = 6,
+                category = category
+            )
+            GameMode.TIME_KILLER_2M -> puzzleEngine.generateTimeKillerBoard(
+                gridSize = 9,
+                wordCount = 8,
+                category = category
+            )
+            GameMode.TIME_KILLER_5M -> puzzleEngine.generateTimeKillerBoard(
+                gridSize = 10,
+                wordCount = 10,
+                category = category
+            )
+            GameMode.SOLO_CATEGORY -> puzzleEngine.generateSoloBoard(
+                category = category,
+                levelNumber = levelNumber
+            )
             GameMode.DAILY_CHALLENGE -> puzzleEngine.generateDailyBoard(todayDate)
         }
     }
@@ -371,24 +451,79 @@ class WordRushViewModel(
                 delay(1000L)
                 val current = _activeSession.value ?: break
                 if (current.isFinished) break
-                val nextSeconds = current.remainingSeconds - 1
-                if (nextSeconds <= 0) {
-                    finishRound(timeBonus = 0)
-                    break
-                } else {
-                    if (nextSeconds <= 5) {
-                        soundEffects.playCountdownTick()
-                    }
+                if (current.isPausedForAd) continue
+
+                if (current.isUntimed) {
                     _activeSession.update { state ->
-                        state?.copy(remainingSeconds = nextSeconds)
+                        state?.copy(elapsedSeconds = state.elapsedSeconds + 1)
+                    }
+                } else {
+                    val nextSeconds = current.remainingSeconds - 1
+                    if (nextSeconds <= 0) {
+                        finishRound(timeBonus = 0)
+                        break
+                    } else {
+                        if (nextSeconds <= 5) {
+                            soundEffects.playCountdownTick()
+                        }
+                        _activeSession.update { state ->
+                            state?.copy(
+                                remainingSeconds = nextSeconds,
+                                elapsedSeconds = state.elapsedSeconds + 1
+                            )
+                        }
                     }
                 }
             }
         }
     }
 
+    fun pauseForAd() {
+        _activeSession.update { it?.copy(isPausedForAd = true) }
+    }
+
+    fun onLevelClearedAdClosed() {
+        _activeSession.update { it?.copy(isPausedForAd = false) }
+    }
+
+    fun grantAdHintAndResume() {
+        val current = _activeSession.value ?: return
+        soundEffects.playHint()
+        val unfound = current.board.placedWords.firstOrNull { it.word !in current.foundWordNames }
+        if (unfound != null) {
+            // Reward +1 Hint and immediately highlight one word letter for smooth UX
+            _activeSession.update {
+                it?.copy(
+                    isPausedForAd = false,
+                    hintedCell = GridCell(unfound.startRow, unfound.startCol),
+                    feedbackText = "Ad Reward: +1 Hint! ${unfound.word} starts at gold",
+                    isFeedbackPositive = true
+                )
+            }
+        } else {
+            _activeSession.update {
+                it?.copy(
+                    isPausedForAd = false,
+                    hintsRemaining = it.hintsRemaining + 1,
+                    feedbackText = "Ad Reward: +1 Hint added!",
+                    isFeedbackPositive = true
+                )
+            }
+        }
+    }
+
+    fun onRewardedAdUnavailable(message: String) {
+        _activeSession.update {
+            it?.copy(
+                isPausedForAd = false,
+                feedbackText = message,
+                isFeedbackPositive = false
+            )
+        }
+    }
+
     fun readDraggedWord(start: GridCell, end: GridCell): String {
-        val board = _activeSession.value?.board ?: _activeDuelSession.value?.board ?: return ""
+        val board = _activeSession.value?.board ?: return ""
         val cells = puzzleEngine.extractLineCells(start, end)
         if (cells.isEmpty()) return ""
         return cells.mapNotNull { cell ->
@@ -398,7 +533,7 @@ class WordRushViewModel(
 
     fun submitSelection(start: GridCell, end: GridCell) {
         val current = _activeSession.value ?: return
-        if (current.isFinished) return
+        if (current.isFinished || current.isPausedForAd) return
 
         val cells = puzzleEngine.extractLineCells(start, end)
         if (cells.size < 3) return
@@ -441,6 +576,10 @@ class WordRushViewModel(
 
         if (clearedBoard) {
             soundEffects.playBoardCleared()
+            viewModelScope.launch {
+                localGameStore.incrementCategoryClear(current.board.category)
+            }
+
             if (current.mode == GameMode.DAILY_CHALLENGE) {
                 _activeSession.update {
                     it?.copy(
@@ -456,23 +595,35 @@ class WordRushViewModel(
                 }
                 timerJob?.cancel()
                 finishRound(timeBonus = current.remainingSeconds * 4)
+                _levelClearedAdSignal.value = _levelClearedAdSignal.value + 1L
             } else {
                 val clearBonus = 150
-                val nextBoard = createBoardForMode(current.mode)
+                val nextLevel = current.levelNumber + 1
+                val nextBoardsCleared = current.boardsCleared + 1
+                val nextBoard = createBoard(
+                    mode = current.mode,
+                    category = current.category,
+                    levelNumber = nextLevel,
+                    challengeInfo = current.challengeInfo,
+                    boardIndex = nextBoardsCleared
+                )
                 _activeSession.update {
                     it?.copy(
                         board = nextBoard,
                         foundWords = emptyList(),
                         hintedCell = null,
-                        boardsCleared = it.boardsCleared + 1,
+                        levelNumber = nextLevel,
+                        boardsCleared = nextBoardsCleared,
                         totalWordsFoundInRun = nextWordsFoundInRun,
                         totalWordsInRun = it.totalWordsInRun + nextBoard.placedWords.size,
                         score = nextScore + clearBonus,
                         comboStreak = nextStreak,
-                        feedbackText = "Grid cleared! +$clearBonus bonus — new grid!",
+                        isPausedForAd = true,
+                        feedbackText = "Level ${current.levelNumber} cleared! +$clearBonus bonus",
                         isFeedbackPositive = true
                     )
                 }
+                _levelClearedAdSignal.value = _levelClearedAdSignal.value + 1L
             }
         } else {
             soundEffects.playWordFound(nextStreak)
@@ -492,15 +643,9 @@ class WordRushViewModel(
 
     fun useHint() {
         val current = _activeSession.value ?: return
-        if (current.isFinished) return
+        if (current.isFinished || current.isPausedForAd) return
         if (current.hintsRemaining <= 0) {
             soundEffects.playInvalidSwipe()
-            _activeSession.update {
-                it?.copy(
-                    feedbackText = "No hints remaining this round!",
-                    isFeedbackPositive = false
-                )
-            }
             return
         }
         val unfound = current.board.placedWords.firstOrNull { it.word !in current.foundWordNames }
@@ -532,14 +677,22 @@ class WordRushViewModel(
             GameMode.TIME_KILLER_45S -> statsSnapshot.bestScore45s
             GameMode.TIME_KILLER_2M -> statsSnapshot.bestScore2m
             GameMode.TIME_KILLER_5M -> statsSnapshot.bestScore5m
+            GameMode.SOLO_CATEGORY -> statsSnapshot.bestScoreSolo
             GameMode.DAILY_CHALLENGE -> 0
         }
         val isNewBest = current.mode != GameMode.DAILY_CHALLENGE && finalScore > 0 && finalScore > previousBest
-        soundEffects.playRoundComplete(isWin = finalScore > 0)
+        val challenge = current.challengeInfo
+        val isChallengeWin = if (challenge?.targetScoreToBeat != null) {
+            finalScore >= challenge.targetScoreToBeat
+        } else {
+            finalScore > 0
+        }
+        soundEffects.playRoundComplete(isWin = isChallengeWin)
 
         _activeSession.value = current.copy(
             score = finalScore,
             timeBonusAwarded = timeBonus,
+            isPausedForAd = false,
             isFinished = true,
             hintedCell = null,
             isNewPersonalBest = isNewBest,
@@ -547,293 +700,63 @@ class WordRushViewModel(
             isFeedbackPositive = true
         )
 
-        persistCompletedRun(
-            mode = current.mode,
-            score = finalScore,
-            wordsFound = current.totalWordsFoundInRun,
-            totalWords = current.totalWordsInRun,
-            themeCode = current.board.themeCode,
-            durationSeconds = current.totalSeconds,
-            challengeDate = current.board.challengeDate
-        )
+        // Submit Challenge Result (1 single Firestore write!)
+        if (challenge != null && repository != null && !currentUserId.isNullOrBlank()) {
+            viewModelScope.launch {
+                if (challenge.isChallenger) {
+                    val res = repository.submitCompletedChallenge(
+                        challengerId = currentUserId,
+                        challengerName = playerDisplayName,
+                        opponentId = challenge.opponentId,
+                        opponentName = challenge.opponentName,
+                        mode = current.mode,
+                        category = current.category,
+                        boardSeed = challenge.boardSeed,
+                        score = finalScore,
+                        wordsFound = current.totalWordsFoundInRun,
+                        boardsCleared = current.boardsCleared
+                    )
+                    if (res.isSuccess) {
+                        _syncMessage.value = "Challenge sent to ${challenge.opponentName} ($finalScore pts)!"
+                    }
+                } else if (!challenge.challengeId.isNullOrBlank()) {
+                    val res = repository.completeReceivedChallenge(
+                        challengeId = challenge.challengeId,
+                        score = finalScore,
+                        wordsFound = current.totalWordsFoundInRun,
+                        boardsCleared = current.boardsCleared
+                    )
+                    if (res.isSuccess) {
+                        _syncMessage.value = "Challenge result submitted!"
+                    }
+                }
+            }
+        }
+
+        val recordedDuration = if (current.isUntimed) {
+            current.elapsedSeconds.coerceAtLeast(1)
+        } else {
+            current.totalSeconds.coerceAtLeast(1)
+        }
+
+        // Only save run stats/leaderboard if player played Solo/Timed/Daily (or also save Challenge score to mode leaderboard!)
+        if (finalScore > 0 || !current.isUntimed) {
+            persistCompletedRun(
+                mode = current.mode,
+                score = finalScore,
+                wordsFound = current.totalWordsFoundInRun,
+                totalWords = current.totalWordsInRun,
+                themeCode = current.board.themeCode,
+                durationSeconds = recordedDuration,
+                categoryId = current.category.id,
+                challengeDate = current.board.challengeDate
+            )
+        }
     }
 
     fun dismissSession() {
         timerJob?.cancel()
         _activeSession.value = null
-    }
-
-    // --- 1v1 Leaderboard Challenges & Real-Time Split-Screen Duel ---
-
-    fun sendChallenge(opponent: LeaderboardEntry, mode: GameMode) {
-        val repo = repository ?: return
-        val uid = currentUserId ?: return
-        if (opponent.userId.isBlank() || opponent.userId == uid) return
-
-        val duelMode = if (mode == GameMode.TIME_KILLER_2M) GameMode.TIME_KILLER_2M else GameMode.TIME_KILLER_45S
-        val boardSeed = kotlin.math.abs(System.nanoTime() xor System.currentTimeMillis())
-
-        viewModelScope.launch {
-            val result = repo.createDuelChallenge(
-                challengerId = uid,
-                challengerName = playerDisplayName,
-                opponentId = opponent.userId,
-                opponentName = opponent.displayName,
-                mode = duelMode,
-                boardSeed = boardSeed
-            )
-            if (result.isSuccess) {
-                soundEffects.playHint()
-                _syncMessage.value = "Challenge sent to ${opponent.displayName}!"
-            } else {
-                _syncMessage.value = "Couldn't send challenge. Check your connection."
-            }
-        }
-    }
-
-    fun acceptChallenge(challenge: DuelChallenge) {
-        val repo = repository ?: return
-        val uid = currentUserId ?: return
-        if (challenge.id.isBlank()) return
-        viewModelScope.launch {
-            val result = repo.acceptDuelChallenge(challenge.id)
-            if (result.isSuccess) {
-                startDuelSession(challenge, uid)
-            } else {
-                _syncMessage.value = "Challenge is no longer available."
-            }
-        }
-    }
-
-    fun declineChallenge(challenge: DuelChallenge) {
-        val repo = repository ?: return
-        viewModelScope.launch {
-            repo.declineDuelChallenge(challenge.id)
-        }
-    }
-
-    fun cancelChallenge(challenge: DuelChallenge) {
-        val repo = repository ?: return
-        viewModelScope.launch {
-            repo.cancelDuelChallenge(challenge.id)
-        }
-    }
-
-    private fun startDuelSession(challenge: DuelChallenge, uid: String) {
-        if (!launchedDuelIds.add(challenge.id)) return
-        duelTimerJob?.cancel()
-        timerJob?.cancel()
-        _activeSession.value = null
-
-        val duelMode = challenge.parsedMode
-        val isChallenger = challenge.challengerId == uid
-        val initialBoard = puzzleEngine.generateDuelBoard(duelMode, challenge.boardSeed, 0)
-        val oppBoards = if (isChallenger) challenge.opponentBoards.toInt() else challenge.challengerBoards.toInt()
-        val oppBoard = puzzleEngine.generateDuelBoard(duelMode, challenge.boardSeed, oppBoards)
-        val duration = challenge.durationSeconds.toInt().coerceIn(30, 300)
-
-        soundEffects.playBoardCleared()
-
-        _activeDuelSession.value = DuelSessionState(
-            challengeId = challenge.id,
-            mode = duelMode,
-            boardSeed = challenge.boardSeed,
-            isChallenger = isChallenger,
-            myName = if (isChallenger) challenge.challengerName else challenge.opponentName,
-            opponentName = if (isChallenger) challenge.opponentName else challenge.challengerName,
-            board = initialBoard,
-            opponentBoard = oppBoard,
-            hintsRemaining = defaultHintsForMode(duelMode),
-            myTotalWordsInRun = initialBoard.placedWords.size,
-            opponentScore = if (isChallenger) challenge.opponentScore.toInt() else challenge.challengerScore.toInt(),
-            opponentWords = if (isChallenger) challenge.opponentWords.toInt() else challenge.challengerWords.toInt(),
-            opponentBoards = oppBoards,
-            opponentLastWord = if (isChallenger) challenge.opponentLastWord else challenge.challengerLastWord,
-            opponentDone = if (isChallenger) challenge.opponentDone else challenge.challengerDone,
-            remainingSeconds = duration,
-            totalSeconds = duration
-        )
-
-        duelTimerJob = viewModelScope.launch {
-            while (true) {
-                delay(1000L)
-                val current = _activeDuelSession.value ?: break
-                if (current.isFinished) break
-                val nextSeconds = current.remainingSeconds - 1
-                if (nextSeconds <= 0) {
-                    finishDuelRound()
-                    break
-                } else {
-                    if (nextSeconds <= 5) {
-                        soundEffects.playCountdownTick()
-                    }
-                    _activeDuelSession.update { it?.copy(remainingSeconds = nextSeconds) }
-                }
-            }
-        }
-    }
-
-    fun submitDuelSelection(start: GridCell, end: GridCell) {
-        val current = _activeDuelSession.value ?: return
-        if (current.isFinished) return
-
-        val cells = puzzleEngine.extractLineCells(start, end)
-        if (cells.size < 3) return
-
-        val forward = cells.mapNotNull { c ->
-            current.board.grid.getOrNull(c.row)?.getOrNull(c.col)
-        }.joinToString("")
-        val reverse = forward.reversed()
-
-        val alreadyFoundNames = current.foundWordNames
-        val matched = current.board.placedWords.firstOrNull { placed ->
-            placed.word !in alreadyFoundNames &&
-                (placed.word == forward || placed.word == reverse)
-        }
-
-        if (matched == null) {
-            val alreadyFound = current.board.placedWords.any {
-                it.word in alreadyFoundNames && (it.word == forward || it.word == reverse)
-            }
-            if (!alreadyFound) {
-                soundEffects.playInvalidSwipe()
-                _activeDuelSession.update {
-                    it?.copy(
-                        myComboStreak = 0,
-                        feedbackText = "$forward — keep searching!",
-                        isFeedbackPositive = false
-                    )
-                }
-            }
-            return
-        }
-
-        val nextStreak = current.myComboStreak + 1
-        val points = puzzleEngine.scoreForWord(matched.word, nextStreak)
-        val updatedFound = current.foundWords + matched
-        val nextWordsFound = current.myWordsFoundInRun + 1
-        val clearedBoard = updatedFound.size >= current.board.placedWords.size
-        val clearBonus = if (clearedBoard) 150 else 0
-        val nextScore = current.myScore + points + clearBonus
-        val nextBoardsCleared = if (clearedBoard) current.myBoardsCleared + 1 else current.myBoardsCleared
-
-        if (clearedBoard) {
-            soundEffects.playBoardCleared()
-            val nextBoard = puzzleEngine.generateDuelBoard(current.mode, current.boardSeed, nextBoardsCleared)
-            _activeDuelSession.update {
-                it?.copy(
-                    board = nextBoard,
-                    foundWords = emptyList(),
-                    hintedCell = null,
-                    myBoardsCleared = nextBoardsCleared,
-                    myWordsFoundInRun = nextWordsFound,
-                    myTotalWordsInRun = it.myTotalWordsInRun + nextBoard.placedWords.size,
-                    myScore = nextScore,
-                    myComboStreak = nextStreak,
-                    feedbackText = "Grid cleared! +$clearBonus bonus — race ahead!",
-                    isFeedbackPositive = true
-                )
-            }
-        } else {
-            soundEffects.playWordFound(nextStreak)
-            val streakSuffix = if (nextStreak >= 2) " • ${nextStreak}x" else ""
-            _activeDuelSession.update {
-                it?.copy(
-                    foundWords = updatedFound,
-                    hintedCell = null,
-                    myWordsFoundInRun = nextWordsFound,
-                    myScore = nextScore,
-                    myComboStreak = nextStreak,
-                    feedbackText = "+$points pts for ${matched.word}$streakSuffix",
-                    isFeedbackPositive = true
-                )
-            }
-        }
-
-        repository?.let { repo ->
-            viewModelScope.launch {
-                repo.updateDuelProgress(
-                    challengeId = current.challengeId,
-                    isChallenger = current.isChallenger,
-                    score = nextScore,
-                    wordsFound = nextWordsFound,
-                    boardsCleared = nextBoardsCleared,
-                    lastWord = matched.word,
-                    done = false,
-                    markCompleted = false
-                )
-            }
-        }
-    }
-
-    fun useDuelHint() {
-        val current = _activeDuelSession.value ?: return
-        if (current.isFinished) return
-        if (current.hintsRemaining <= 0) {
-            soundEffects.playInvalidSwipe()
-            _activeDuelSession.update {
-                it?.copy(
-                    feedbackText = "No hints left in this duel!",
-                    isFeedbackPositive = false
-                )
-            }
-            return
-        }
-        val unfound = current.board.placedWords.firstOrNull { it.word !in current.foundWordNames }
-            ?: return
-        val remaining = current.hintsRemaining - 1
-        soundEffects.playHint()
-        _activeDuelSession.update {
-            it?.copy(
-                hintedCell = GridCell(unfound.startRow, unfound.startCol),
-                hintsRemaining = remaining,
-                feedbackText = "Hint ($remaining left): ${unfound.word} starts at gold!",
-                isFeedbackPositive = true
-            )
-        }
-    }
-
-    fun finishDuelEarly() {
-        duelTimerJob?.cancel()
-        finishDuelRound()
-    }
-
-    private fun finishDuelRound() {
-        val current = _activeDuelSession.value ?: return
-        if (current.isFinished) return
-
-        soundEffects.playRoundComplete(isWin = current.myScore >= current.opponentScore)
-        _activeDuelSession.update { it?.copy(isFinished = true, hintedCell = null) }
-
-        repository?.let { repo ->
-            viewModelScope.launch {
-                repo.updateDuelProgress(
-                    challengeId = current.challengeId,
-                    isChallenger = current.isChallenger,
-                    score = current.myScore,
-                    wordsFound = current.myWordsFoundInRun,
-                    boardsCleared = current.myBoardsCleared,
-                    lastWord = "",
-                    done = true,
-                    markCompleted = current.opponentDone
-                )
-            }
-        }
-
-        persistCompletedRun(
-            mode = current.mode,
-            score = current.myScore,
-            wordsFound = current.myWordsFoundInRun,
-            totalWords = current.myTotalWordsInRun,
-            themeCode = current.board.themeCode,
-            durationSeconds = current.totalSeconds,
-            challengeDate = null
-        )
-    }
-
-    fun dismissDuelSession() {
-        duelTimerJob?.cancel()
-        _activeDuelSession.value = null
     }
 
     private fun persistCompletedRun(
@@ -843,6 +766,7 @@ class WordRushViewModel(
         totalWords: Int,
         themeCode: String,
         durationSeconds: Int,
+        categoryId: String,
         challengeDate: String?
     ) {
         val record = LocalRunRecord(
@@ -853,6 +777,7 @@ class WordRushViewModel(
             totalPossibleWords = totalWords.coerceAtLeast(1),
             letters = themeCode,
             durationSeconds = durationSeconds,
+            categoryId = categoryId,
             challengeDate = challengeDate
         )
 
@@ -898,7 +823,6 @@ class WordRushViewModel(
     override fun onCleared() {
         super.onCleared()
         timerJob?.cancel()
-        duelTimerJob?.cancel()
         soundEffects.release()
     }
 

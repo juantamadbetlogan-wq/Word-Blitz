@@ -8,6 +8,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.GameMode
 import com.example.model.LocalPlayerStats
 import com.example.model.LocalRunRecord
+import com.example.model.WordCategory
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -49,6 +50,16 @@ class LocalGameStore(context: Context) {
         }
     }
 
+    suspend fun incrementCategoryClear(category: WordCategory) {
+        dataStore.edit { prefs ->
+            val current = prefs[KEY_LOCAL_STATS_JSON]?.let(::decodeStats) ?: LocalPlayerStats()
+            val updatedMap = current.categoryClears.toMutableMap()
+            val prev = updatedMap[category.id] ?: 0
+            updatedMap[category.id] = prev + 1
+            prefs[KEY_LOCAL_STATS_JSON] = encodeStats(current.copy(categoryClears = updatedMap))
+        }
+    }
+
     suspend fun recordRunLocally(run: LocalRunRecord, queueForCloudSync: Boolean) {
         dataStore.edit { prefs ->
             val current = prefs[KEY_LOCAL_STATS_JSON]?.let(::decodeStats) ?: LocalPlayerStats()
@@ -64,6 +75,10 @@ class LocalGameStore(context: Context) {
             val newBest5m = if (run.mode == GameMode.TIME_KILLER_5M) {
                 maxOf(current.bestScore5m, run.score)
             } else current.bestScore5m
+
+            val newBestSolo = if (run.mode == GameMode.SOLO_CATEGORY) {
+                maxOf(current.bestScoreSolo, run.score)
+            } else current.bestScoreSolo
 
             var newStreak = current.dailyStreak
             var newLastDaily = current.lastDailyDate
@@ -85,6 +100,7 @@ class LocalGameStore(context: Context) {
                 bestScore45s = newBest45s,
                 bestScore2m = newBest2m,
                 bestScore5m = newBest5m,
+                bestScoreSolo = newBestSolo,
                 totalScore = current.totalScore + run.score,
                 totalWordsFound = current.totalWordsFound + run.wordsFoundCount,
                 gamesPlayed = current.gamesPlayed + 1,
@@ -107,15 +123,20 @@ class LocalGameStore(context: Context) {
     }
 
     private fun encodeStats(stats: LocalPlayerStats): String {
+        val clearsObj = JSONObject().apply {
+            stats.categoryClears.forEach { (k, v) -> put(k, v) }
+        }
         val root = JSONObject().apply {
             put("bestScore45s", stats.bestScore45s)
             put("bestScore2m", stats.bestScore2m)
             put("bestScore5m", stats.bestScore5m)
+            put("bestScoreSolo", stats.bestScoreSolo)
             put("totalScore", stats.totalScore)
             put("totalWordsFound", stats.totalWordsFound)
             put("gamesPlayed", stats.gamesPlayed)
             put("dailyStreak", stats.dailyStreak)
             put("lastDailyDate", stats.lastDailyDate ?: JSONObject.NULL)
+            put("categoryClears", clearsObj)
             put("recentRuns", encodeRunsArray(stats.recentRuns))
             put("pendingSyncRuns", encodeRunsArray(stats.pendingSyncRuns))
         }
@@ -133,6 +154,7 @@ class LocalGameStore(context: Context) {
                     put("totalPossibleWords", run.totalPossibleWords)
                     put("letters", run.letters)
                     put("durationSeconds", run.durationSeconds)
+                    put("categoryId", run.categoryId)
                     put("challengeDate", run.challengeDate ?: JSONObject.NULL)
                     put("timestampMillis", run.timestampMillis)
                 })
@@ -144,15 +166,27 @@ class LocalGameStore(context: Context) {
         return try {
             val root = JSONObject(raw)
             val lastDailyRaw = root.optString("lastDailyDate", "")
+            val clearsObj = root.optJSONObject("categoryClears")
+            val clearsMap = buildMap<String, Int> {
+                if (clearsObj != null) {
+                    val keys = clearsObj.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        put(key, clearsObj.optInt(key, 0))
+                    }
+                }
+            }
             LocalPlayerStats(
                 bestScore45s = root.optInt("bestScore45s", 0),
                 bestScore2m = root.optInt("bestScore2m", 0),
                 bestScore5m = root.optInt("bestScore5m", 0),
+                bestScoreSolo = root.optInt("bestScoreSolo", 0),
                 totalScore = root.optInt("totalScore", 0),
                 totalWordsFound = root.optInt("totalWordsFound", 0),
                 gamesPlayed = root.optInt("gamesPlayed", 0),
                 dailyStreak = root.optInt("dailyStreak", 0),
                 lastDailyDate = lastDailyRaw.takeIf { it.isNotBlank() && it != "null" },
+                categoryClears = clearsMap,
                 recentRuns = decodeRunsArray(root.optJSONArray("recentRuns")),
                 pendingSyncRuns = decodeRunsArray(root.optJSONArray("pendingSyncRuns"))
             )
@@ -176,6 +210,7 @@ class LocalGameStore(context: Context) {
                     totalPossibleWords = obj.optInt("totalPossibleWords", 1).coerceAtLeast(1),
                     letters = obj.optString("letters", ""),
                     durationSeconds = obj.optInt("durationSeconds", 45).coerceAtLeast(1),
+                    categoryId = obj.optString("categoryId", WordCategory.ALL.id),
                     challengeDate = challengeRaw.takeIf { it.isNotBlank() && it != "null" },
                     timestampMillis = obj.optLong("timestampMillis", System.currentTimeMillis())
                 )
