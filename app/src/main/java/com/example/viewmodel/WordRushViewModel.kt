@@ -21,7 +21,9 @@ import com.example.model.UserProfile
 import com.example.model.WordCategory
 import com.example.model.WordSearchBoard
 import com.example.model.defaultHintsForMode
+import com.example.util.BackgroundMusicPlayer
 import com.example.util.SoundEffects
+import com.example.util.VoiceCoach
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -33,6 +35,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -52,6 +55,15 @@ data class ChallengeSessionInfo(
     val targetWordsToBeat: Int = 0,
     val targetBoardsToBeat: Int = 0
 )
+
+enum class GameplayEffectKind {
+    NONE,
+    WORD_FOUND,
+    COMBO_STREAK,
+    BOARD_CLEARED,
+    NEW_RECORD,
+    MISTAKE
+}
 
 data class GameSessionState(
     val mode: GameMode,
@@ -78,6 +90,10 @@ data class GameSessionState(
     val surpassedCategoryRecord: Boolean = false,
     val surpassedFromHolder: String? = null,
     val surpassedFromScore: Int = 0,
+    val effectEventId: Long = 0L,
+    val lastEffectKind: GameplayEffectKind = GameplayEffectKind.NONE,
+    val lastPraiseText: String? = null,
+    val lastPointsDelta: Int = 0,
     val challengeInfo: ChallengeSessionInfo? = null
 ) {
     val foundWordNames: Set<String>
@@ -95,12 +111,21 @@ class WordRushViewModel(
     val currentUserId: String?,
     val playerDisplayName: String,
     val isOnline: StateFlow<Boolean>,
-    private val soundEffects: SoundEffects = SoundEffects()
+    private val soundEffects: SoundEffects = SoundEffects(),
+    private val voiceCoach: VoiceCoach? = null,
+    private val backgroundMusicPlayer: BackgroundMusicPlayer? = null
 ) : ViewModel() {
 
     val todayDate: String = puzzleEngine.todayDateString()
 
     val soundEnabled: StateFlow<Boolean> = localGameStore.soundEnabled
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = true
+        )
+
+    val musicEnabled: StateFlow<Boolean> = localGameStore.musicEnabled
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
@@ -250,7 +275,21 @@ class WordRushViewModel(
         viewModelScope.launch {
             soundEnabled.collect { enabled ->
                 soundEffects.isEnabled = enabled
+                voiceCoach?.isEnabled = enabled
             }
+        }
+        viewModelScope.launch {
+            musicEnabled.collect { enabled ->
+                backgroundMusicPlayer?.setMusicEnabled(enabled)
+            }
+        }
+        viewModelScope.launch {
+            _activeSession
+                .map { it?.isPausedForAd == true }
+                .distinctUntilChanged()
+                .collect { pausedForAd ->
+                    backgroundMusicPlayer?.setPausedForAd(pausedForAd)
+                }
         }
 
         if (repository != null && !currentUserId.isNullOrBlank()) {
@@ -284,11 +323,27 @@ class WordRushViewModel(
     fun toggleSound() {
         val next = !soundEnabled.value
         soundEffects.isEnabled = next
+        voiceCoach?.isEnabled = next
         viewModelScope.launch {
             localGameStore.setSoundEnabled(next)
             if (next) {
                 soundEffects.playHint()
             }
+        }
+    }
+
+    fun toggleMusic() {
+        val next = !musicEnabled.value
+        backgroundMusicPlayer?.setMusicEnabled(next)
+        viewModelScope.launch {
+            localGameStore.setMusicEnabled(next)
+        }
+    }
+
+    fun setAppInForeground(inForeground: Boolean) {
+        backgroundMusicPlayer?.setForeground(inForeground)
+        if (!inForeground) {
+            voiceCoach?.stopSpeaking()
         }
     }
 
@@ -583,11 +638,16 @@ class WordRushViewModel(
             }
             if (!alreadyFound) {
                 soundEffects.playInvalidSwipe()
+                val mistakePhrase = voiceCoach?.speakMistake() ?: "Not quite!"
                 _activeSession.update {
                     it?.copy(
                         comboStreak = 0,
-                        feedbackText = "$forward — keep searching!",
-                        isFeedbackPositive = false
+                        feedbackText = "$mistakePhrase ($forward)",
+                        isFeedbackPositive = false,
+                        effectEventId = it.effectEventId + 1L,
+                        lastEffectKind = GameplayEffectKind.MISTAKE,
+                        lastPraiseText = mistakePhrase,
+                        lastPointsDelta = 0
                     )
                 }
             }
@@ -604,6 +664,7 @@ class WordRushViewModel(
 
         if (clearedBoard) {
             soundEffects.playBoardCleared()
+            val clearPhrase = voiceCoach?.speakBoardCleared() ?: "Level Cleared!"
             viewModelScope.launch {
                 localGameStore.incrementCategoryClear(current.board.category)
             }
@@ -618,7 +679,11 @@ class WordRushViewModel(
                         score = nextScore,
                         comboStreak = nextStreak,
                         feedbackText = "+$points pts for ${matched.word}!",
-                        isFeedbackPositive = true
+                        isFeedbackPositive = true,
+                        effectEventId = it.effectEventId + 1L,
+                        lastEffectKind = GameplayEffectKind.BOARD_CLEARED,
+                        lastPraiseText = clearPhrase,
+                        lastPointsDelta = points
                     )
                 }
                 checkAndBroadcastCategoryRecord(current.category, nextScore, nextWordsFoundInRun)
@@ -650,7 +715,11 @@ class WordRushViewModel(
                         comboStreak = nextStreak,
                         isPausedForAd = true,
                         feedbackText = "Level ${current.levelNumber} cleared! +$clearBonus bonus",
-                        isFeedbackPositive = true
+                        isFeedbackPositive = true,
+                        effectEventId = it.effectEventId + 1L,
+                        lastEffectKind = GameplayEffectKind.BOARD_CLEARED,
+                        lastPraiseText = "Level ${current.levelNumber} Cleared!",
+                        lastPointsDelta = points + clearBonus
                     )
                 }
                 checkAndBroadcastCategoryRecord(current.category, updatedScore, nextWordsFoundInRun)
@@ -658,6 +727,8 @@ class WordRushViewModel(
             }
         } else {
             soundEffects.playWordFound(nextStreak)
+            val praise = voiceCoach?.speakWordFound(matched.word, nextStreak)
+                ?: defaultPraiseForWord(matched.word, nextStreak)
             _activeSession.update {
                 it?.copy(
                     foundWords = updatedFound,
@@ -666,11 +737,22 @@ class WordRushViewModel(
                     score = nextScore,
                     comboStreak = nextStreak,
                     feedbackText = "+$points pts for ${matched.word}$streakSuffix",
-                    isFeedbackPositive = true
+                    isFeedbackPositive = true,
+                    effectEventId = it.effectEventId + 1L,
+                    lastEffectKind = if (nextStreak >= 2) GameplayEffectKind.COMBO_STREAK else GameplayEffectKind.WORD_FOUND,
+                    lastPraiseText = praise,
+                    lastPointsDelta = points
                 )
             }
             checkAndBroadcastCategoryRecord(current.category, nextScore, nextWordsFoundInRun)
         }
+    }
+
+    private fun defaultPraiseForWord(word: String, streak: Int): String = when {
+        streak >= 5 || word.length >= 7 -> "Spectacular!"
+        streak >= 3 -> "Superb!"
+        streak == 2 -> "Awesome!"
+        else -> "Nice!"
     }
 
     private fun checkAndBroadcastCategoryRecord(
@@ -694,11 +776,15 @@ class WordRushViewModel(
 
         if (justSurpassedAnother) {
             soundEffects.playChallengeInvite()
+            voiceCoach?.speakNewCategoryRecord()
             _activeSession.update {
                 it?.copy(
                     surpassedCategoryRecord = true,
                     surpassedFromHolder = existingHolder,
-                    surpassedFromScore = existingHigh
+                    surpassedFromScore = existingHigh,
+                    effectEventId = it.effectEventId + 1L,
+                    lastEffectKind = GameplayEffectKind.NEW_RECORD,
+                    lastPraiseText = "New #1 Record!"
                 )
             }
         } else if (claimedNewRecord && !currentState.surpassedCategoryRecord && existingHigh == 0) {
@@ -707,7 +793,7 @@ class WordRushViewModel(
             }
         }
 
-        if ((claimedNewRecord || existingHolderUid == currentUserId) &&
+        if (claimedNewRecord &&
             newScore > lastBroadcastedCategoryHighScore &&
             repository != null &&
             !currentUserId.isNullOrBlank()
@@ -919,6 +1005,8 @@ class WordRushViewModel(
         super.onCleared()
         timerJob?.cancel()
         soundEffects.release()
+        voiceCoach?.release()
+        backgroundMusicPlayer?.release()
     }
 
     private companion object {

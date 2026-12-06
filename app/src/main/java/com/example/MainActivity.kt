@@ -22,6 +22,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.auth.attemptAutoSignIn
 import com.example.data.LocalGameStore
 import com.example.data.WordRushRepository
@@ -32,7 +35,10 @@ import com.example.ui.screens.HomeHubScreen
 import com.example.ui.screens.WelcomeScreen
 import com.example.ui.theme.WordRushTheme
 import com.example.util.AdManager
+import com.example.util.BackgroundMusicPlayer
 import com.example.util.NetworkMonitor
+import com.example.util.SoundEffects
+import com.example.util.VoiceCoach
 import com.example.viewmodel.WordRushViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -146,7 +152,10 @@ fun WordRushApp() {
                             repository = WordRushRepository(db),
                             currentUserId = uid,
                             playerDisplayName = displayName,
-                            isOnline = networkMonitor.isOnline
+                            isOnline = networkMonitor.isOnline,
+                            soundEffects = SoundEffects(),
+                            voiceCoach = VoiceCoach(app),
+                            backgroundMusicPlayer = BackgroundMusicPlayer()
                         )
                     }
                 }
@@ -176,7 +185,10 @@ fun WordRushApp() {
                             repository = null,
                             currentUserId = null,
                             playerDisplayName = "Offline Player",
-                            isOnline = networkMonitor.isOnline
+                            isOnline = networkMonitor.isOnline,
+                            soundEffects = SoundEffects(),
+                            voiceCoach = VoiceCoach(app),
+                            backgroundMusicPlayer = BackgroundMusicPlayer()
                         )
                     }
                 }
@@ -201,9 +213,26 @@ private fun WordRushAuthenticatedOrOfflineHost(
     onSignedOut: () -> Unit
 ) {
     val activity = LocalContext.current as? Activity
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.setAppInForeground(true)
+                Lifecycle.Event.ON_PAUSE -> viewModel.setAppInForeground(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.setAppInForeground(false)
+        }
+    }
+
     val activeSession by viewModel.activeSession.collectAsStateWithLifecycle()
     val categoryRecords by viewModel.categoryRecords.collectAsStateWithLifecycle()
     val soundEnabled by viewModel.soundEnabled.collectAsStateWithLifecycle()
+    val musicEnabled by viewModel.musicEnabled.collectAsStateWithLifecycle()
     val levelClearedAdSignal by viewModel.levelClearedAdSignal.collectAsStateWithLifecycle()
     val isRewardedAdReady by adManager.isRewardedAdReady.collectAsStateWithLifecycle()
 
@@ -215,9 +244,11 @@ private fun WordRushAuthenticatedOrOfflineHost(
             playerDisplayName = viewModel.playerDisplayName,
             categoryRecord = categoryRecords[session.category],
             soundEnabled = soundEnabled,
+            musicEnabled = musicEnabled,
             levelClearedAdSignal = levelClearedAdSignal,
             isRewardedAdReady = isRewardedAdReady,
             onToggleSound = viewModel::toggleSound,
+            onToggleMusic = viewModel::toggleMusic,
             onSwipeCellChanged = viewModel::onSwipeCellChanged,
             readDraggedWord = viewModel::readDraggedWord,
             onSubmitSelection = viewModel::submitSelection,

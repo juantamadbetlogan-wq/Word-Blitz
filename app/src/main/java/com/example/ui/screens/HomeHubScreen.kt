@@ -35,6 +35,8 @@ import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Leaderboard
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.MusicOff
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SportsEsports
@@ -116,6 +118,7 @@ fun HomeHubScreen(
     val duelChallenges by viewModel.duelChallenges.collectAsStateWithLifecycle()
     val categoryRecords by viewModel.categoryRecords.collectAsStateWithLifecycle()
     val soundEnabled by viewModel.soundEnabled.collectAsStateWithLifecycle()
+    val musicEnabled by viewModel.musicEnabled.collectAsStateWithLifecycle()
     val syncMessage by viewModel.syncMessage.collectAsStateWithLifecycle()
 
     val uid = viewModel.currentUserId
@@ -217,6 +220,7 @@ fun HomeHubScreen(
                                     isOnline = isOnline,
                                     isSignedIn = isSignedIn,
                                     soundEnabled = soundEnabled,
+                                    musicEnabled = musicEnabled,
                                     localStats = localStats,
                                     cloudProfile = cloudProfile,
                                     categoryRecords = categoryRecords,
@@ -367,6 +371,7 @@ private fun PlayHubTab(
     isOnline: Boolean,
     isSignedIn: Boolean,
     soundEnabled: Boolean,
+    musicEnabled: Boolean,
     localStats: LocalPlayerStats,
     cloudProfile: UiState<UserProfile?>,
     categoryRecords: Map<WordCategory, CategoryRecord>,
@@ -432,12 +437,22 @@ private fun PlayHubTab(
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
+                    onClick = { viewModel.toggleMusic() },
+                    modifier = Modifier.testTag("home_music_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (musicEnabled) Icons.Rounded.MusicNote else Icons.Rounded.MusicOff,
+                        contentDescription = if (musicEnabled) "Mute background music" else "Enable background music",
+                        tint = if (musicEnabled) EmeraldTertiary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
                     onClick = { viewModel.toggleSound() },
                     modifier = Modifier.testTag("home_sound_toggle")
                 ) {
                     Icon(
                         imageVector = if (soundEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                        contentDescription = if (soundEnabled) "Mute sound effects" else "Enable sound effects",
+                        contentDescription = if (soundEnabled) "Mute sound effects and voice" else "Enable sound effects and voice",
                         tint = if (soundEnabled) CobaltSecondary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }

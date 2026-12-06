@@ -13,6 +13,8 @@ import com.google.android.gms.ads.interstitial.InterstitialAd
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
 import com.google.android.gms.ads.rewarded.RewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,9 +35,22 @@ class AdManager(context: Context) {
 
     private var isInitialized = false
 
+    private fun isPlayServicesAvailable(): Boolean {
+        return try {
+            GoogleApiAvailability.getInstance()
+                .isGooglePlayServicesAvailable(appContext) == ConnectionResult.SUCCESS
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun initialize() {
         if (isInitialized) return
         isInitialized = true
+        if (!isPlayServicesAvailable()) {
+            Log.i(TAG, "Google Play Services unavailable on this device; skipping AdMob init.")
+            return
+        }
         try {
             MobileAds.initialize(appContext) {
                 preloadInterstitialAd()
@@ -49,7 +64,7 @@ class AdManager(context: Context) {
 
     fun preloadInterstitialAd() {
         if (isLoadingInterstitial || interstitialAd != null) return
-        if (interstitialAdUnitId.isBlank()) return
+        if (interstitialAdUnitId.isBlank() || !isPlayServicesAvailable()) return
         isLoadingInterstitial = true
         try {
             InterstitialAd.load(
@@ -78,7 +93,7 @@ class AdManager(context: Context) {
 
     fun preloadRewardedAd() {
         if (isLoadingRewarded || rewardedAd != null) return
-        if (rewardedAdUnitId.isBlank()) return
+        if (rewardedAdUnitId.isBlank() || !isPlayServicesAvailable()) return
         isLoadingRewarded = true
         try {
             RewardedAd.load(

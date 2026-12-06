@@ -27,6 +27,10 @@ class LocalGameStore(context: Context) {
         prefs[KEY_SOUND_ENABLED] ?: true
     }
 
+    val musicEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_MUSIC_ENABLED] ?: true
+    }
+
     val offlineStats: Flow<LocalPlayerStats> = dataStore.data.map { prefs ->
         val raw = prefs[KEY_LOCAL_STATS_JSON]
         if (raw.isNullOrBlank()) LocalPlayerStats() else decodeStats(raw)
@@ -47,6 +51,12 @@ class LocalGameStore(context: Context) {
     suspend fun setSoundEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[KEY_SOUND_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setMusicEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_MUSIC_ENABLED] = enabled
         }
     }
 
@@ -222,6 +232,7 @@ class LocalGameStore(context: Context) {
     private companion object {
         val KEY_HAS_SEEN_WELCOME = booleanPreferencesKey("has_seen_welcome")
         val KEY_SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
+        val KEY_MUSIC_ENABLED = booleanPreferencesKey("music_enabled")
         val KEY_LOCAL_STATS_JSON = stringPreferencesKey("local_stats_json")
     }
 }

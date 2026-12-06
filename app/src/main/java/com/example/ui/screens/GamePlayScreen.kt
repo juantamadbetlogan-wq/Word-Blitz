@@ -1,8 +1,22 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -14,6 +28,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -22,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -41,9 +57,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.MusicOff
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -69,18 +88,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.material.icons.rounded.WorkspacePremium
 import com.example.model.CategoryRecord
 import com.example.model.GameMode
 import com.example.model.GridCell
@@ -96,9 +117,16 @@ import com.example.ui.theme.IndigoViolet
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.viewmodel.ChallengeSessionInfo
 import com.example.viewmodel.GameSessionState
+import com.example.viewmodel.GameplayEffectKind
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.random.Random
 
 internal val WordPillPalette = listOf(
     Color(0xFFEF4444),
@@ -118,9 +146,11 @@ fun GamePlayScreen(
     playerDisplayName: String,
     categoryRecord: CategoryRecord?,
     soundEnabled: Boolean,
+    musicEnabled: Boolean,
     levelClearedAdSignal: Long,
     isRewardedAdReady: Boolean,
     onToggleSound: () -> Unit,
+    onToggleMusic: () -> Unit,
     onSwipeCellChanged: () -> Unit,
     readDraggedWord: (GridCell, GridCell) -> String,
     onSubmitSelection: (GridCell, GridCell) -> Unit,
@@ -173,8 +203,10 @@ fun GamePlayScreen(
                 playerDisplayName = playerDisplayName,
                 categoryRecord = categoryRecord,
                 soundEnabled = soundEnabled,
+                musicEnabled = musicEnabled,
                 isRewardedAdReady = isRewardedAdReady,
                 onToggleSound = onToggleSound,
+                onToggleMusic = onToggleMusic,
                 onSwipeCellChanged = onSwipeCellChanged,
                 readDraggedWord = readDraggedWord,
                 onSubmitSelection = onSubmitSelection,
@@ -190,6 +222,13 @@ fun GamePlayScreen(
     }
 }
 
+private data class BurstParticle(
+    val angleRad: Float,
+    val speedScale: Float,
+    val radiusDp: Float,
+    val color: Color
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ActiveWordSearchContent(
@@ -198,8 +237,10 @@ private fun ActiveWordSearchContent(
     playerDisplayName: String,
     categoryRecord: CategoryRecord?,
     soundEnabled: Boolean,
+    musicEnabled: Boolean,
     isRewardedAdReady: Boolean,
     onToggleSound: () -> Unit,
+    onToggleMusic: () -> Unit,
     onSwipeCellChanged: () -> Unit,
     readDraggedWord: (GridCell, GridCell) -> String,
     onSubmitSelection: (GridCell, GridCell) -> Unit,
@@ -208,6 +249,7 @@ private fun ActiveWordSearchContent(
     onFinishEarly: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val haptic = LocalHapticFeedback.current
     val isUrgent = !session.isUntimed && session.remainingSeconds <= 10
     val timerColor by animateColorAsState(
         targetValue = if (isUrgent) CoralPrimary else MaterialTheme.colorScheme.onSurface,
@@ -224,6 +266,96 @@ private fun ActiveWordSearchContent(
     val activePreviewWord = if (dragStart != null && dragEnd != null) {
         readDraggedWord(dragStart!!, dragEnd!!)
     } else ""
+
+    // Animated gameplay juice states (confetti burst, mistake shake, score bounce, callout popup)
+    val scoreScale = remember { Animatable(1f) }
+    val shakeX = remember { Animatable(0f) }
+    val burstProgress = remember { Animatable(1f) }
+    var burstParticles by remember { mutableStateOf<List<BurstParticle>>(emptyList()) }
+    var mistakeFlash by remember { mutableStateOf(false) }
+    var showCallout by remember { mutableStateOf(false) }
+    var calloutText by remember { mutableStateOf("") }
+    var calloutIsPositive by remember { mutableStateOf(true) }
+
+    LaunchedEffect(session.effectEventId) {
+        if (session.effectEventId <= 0L) return@LaunchedEffect
+        when (session.lastEffectKind) {
+            GameplayEffectKind.MISTAKE -> {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                calloutText = session.lastPraiseText ?: "Oops!"
+                calloutIsPositive = false
+                showCallout = true
+                mistakeFlash = true
+                launch {
+                    shakeX.snapTo(0f)
+                    listOf(-18f, 18f, -13f, 13f, -7f, 7f, 0f).forEach { target ->
+                        shakeX.animateTo(target, animationSpec = tween(durationMillis = 38))
+                    }
+                }
+                delay(280L)
+                mistakeFlash = false
+                delay(650L)
+                showCallout = false
+            }
+            GameplayEffectKind.WORD_FOUND,
+            GameplayEffectKind.COMBO_STREAK,
+            GameplayEffectKind.BOARD_CLEARED,
+            GameplayEffectKind.NEW_RECORD -> {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                val praise = session.lastPraiseText ?: "Nice!"
+                calloutText = if (session.lastPointsDelta > 0) "$praise +${session.lastPointsDelta}" else praise
+                calloutIsPositive = true
+                showCallout = true
+
+                val particleCount = when (session.lastEffectKind) {
+                    GameplayEffectKind.BOARD_CLEARED, GameplayEffectKind.NEW_RECORD -> 30
+                    GameplayEffectKind.COMBO_STREAK -> 22
+                    else -> 14
+                }
+                burstParticles = List(particleCount) { idx ->
+                    BurstParticle(
+                        angleRad = ((idx.toFloat() / particleCount) * 2f * PI.toFloat()) +
+                            Random.nextFloat() * 0.35f,
+                        speedScale = 0.55f + Random.nextFloat() * 0.65f,
+                        radiusDp = 4f + Random.nextFloat() * 4.5f,
+                        color = WordPillPalette[idx % WordPillPalette.size]
+                    )
+                }
+
+                launch {
+                    scoreScale.snapTo(1f)
+                    scoreScale.animateTo(
+                        1.22f,
+                        animationSpec = spring(stiffness = Spring.StiffnessHigh)
+                    )
+                    scoreScale.animateTo(
+                        1f,
+                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)
+                    )
+                }
+                launch {
+                    burstProgress.snapTo(0f)
+                    burstProgress.animateTo(
+                        1f,
+                        animationSpec = tween(durationMillis = 720, easing = FastOutSlowInEasing)
+                    )
+                }
+                delay(1050L)
+                showCallout = false
+            }
+            GameplayEffectKind.NONE -> Unit
+        }
+    }
+
+    val boardBorderColor by animateColorAsState(
+        targetValue = when {
+            mistakeFlash -> CoralPrimary
+            showCallout && calloutIsPositive -> EmeraldTertiary
+            else -> Color(0xFFE2E8F0)
+        },
+        animationSpec = tween(durationMillis = 160),
+        label = "boardBorderColor"
+    )
 
     Column(
         modifier = modifier
@@ -355,7 +487,11 @@ private fun ActiveWordSearchContent(
 
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(50)
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.graphicsLayer {
+                    scaleX = scoreScale.value
+                    scaleY = scoreScale.value
+                }
             ) {
                 Text(
                     text = "${session.score} pts",
@@ -511,53 +647,130 @@ private fun ActiveWordSearchContent(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Classic Word Search Grid Card
-        Card(
-            shape = MaterialTheme.shapes.large,
-            colors = CardDefaults.cardColors(containerColor = Color.White),
-            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
-            border = BorderStroke(1.5.dp, Color(0xFFE2E8F0)),
+        // Classic Word Search Grid Card with shake, confetti burst, and Bookworm praise popup
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .testTag("word_search_grid")
+                .offset { IntOffset(shakeX.value.roundToInt(), 0) }
         ) {
-            WordSearchGridCanvas(
-                board = session.board,
-                foundWords = session.foundWords,
-                hintedCell = session.hintedCell,
-                dragStart = dragStart,
-                dragEnd = dragEnd,
-                onDragUpdated = { start, end ->
-                    if (end != null && end != dragEnd) {
-                        onSwipeCellChanged()
+            Card(
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                border = BorderStroke(
+                    width = if (mistakeFlash) 2.5.dp else 1.5.dp,
+                    color = boardBorderColor
+                ),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("word_search_grid")
+            ) {
+                WordSearchGridCanvas(
+                    board = session.board,
+                    foundWords = session.foundWords,
+                    hintedCell = session.hintedCell,
+                    dragStart = dragStart,
+                    dragEnd = dragEnd,
+                    onDragUpdated = { start, end ->
+                        if (end != null && end != dragEnd) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSwipeCellChanged()
+                        }
+                        dragStart = start
+                        dragEnd = end
+                    },
+                    onDragFinished = { start, end ->
+                        if (start != null && end != null) {
+                            onSubmitSelection(start, end)
+                        }
+                        dragStart = null
+                        dragEnd = null
                     }
-                    dragStart = start
-                    dragEnd = end
-                },
-                onDragFinished = { start, end ->
-                    if (start != null && end != null) {
-                        onSubmitSelection(start, end)
+                )
+            }
+
+            // Particle Burst Canvas Overlay
+            if (burstProgress.value < 1f && burstParticles.isNotEmpty()) {
+                val p = burstProgress.value
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val center = Offset(size.width * 0.5f, size.height * 0.45f)
+                    val maxRadius = minOf(size.width, size.height) * 0.46f
+                    val alpha = (1f - p).coerceIn(0f, 1f)
+                    val gravityOffset = p * p * size.height * 0.14f
+                    burstParticles.forEach { particle ->
+                        val dist = maxRadius * p * particle.speedScale
+                        val px = center.x + cos(particle.angleRad) * dist
+                        val py = center.y + sin(particle.angleRad) * dist + gravityOffset
+                        drawCircle(
+                            color = particle.color.copy(alpha = alpha),
+                            radius = particle.radiusDp.dp.toPx() * (1f - p * 0.35f),
+                            center = Offset(px, py)
+                        )
                     }
-                    dragStart = null
-                    dragEnd = null
                 }
-            )
+            }
+
+            // Bookworm-style Animated Praise / Mistake Callout Overlay
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+            ) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showCallout && calloutText.isNotBlank(),
+                    enter = scaleIn(
+                        initialScale = 0.65f,
+                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)
+                    ) + fadeIn(animationSpec = tween(120)),
+                    exit = scaleOut(targetScale = 0.85f) + fadeOut(animationSpec = tween(220))
+                ) {
+                    Surface(
+                        color = if (calloutIsPositive) EmeraldTertiary else CoralPrimary,
+                        shape = RoundedCornerShape(50),
+                        shadowElevation = 6.dp,
+                        border = BorderStroke(1.5.dp, Color.White)
+                    ) {
+                        Text(
+                            text = calloutText,
+                            fontFamily = FredokaFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            color = Color.White,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Word Bank Header + Limited Hint / Watch Ad Button
+        // Word Bank Header + Music Toggle + Limited Hint / Watch Ad Button
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = "Words to Find",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Words to Find",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                IconButton(
+                    onClick = onToggleMusic,
+                    modifier = Modifier.testTag("game_music_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (musicEnabled) Icons.Rounded.MusicNote else Icons.Rounded.MusicOff,
+                        contentDescription = if (musicEnabled) "Mute background music" else "Enable background music",
+                        tint = if (musicEnabled) EmeraldTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
 
             val hasHints = session.hintsRemaining > 0
             if (hasHints) {
@@ -947,6 +1160,17 @@ internal fun WordSearchGridCanvas(
         var currentStart: GridCell? = null
         var currentEnd: GridCell? = null
 
+        val hintPulseTransition = rememberInfiniteTransition(label = "hintPulse")
+        val hintPulseFraction by hintPulseTransition.animateFloat(
+            initialValue = 0.36f,
+            targetValue = 0.50f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "hintRadiusFraction"
+        )
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1001,8 +1225,8 @@ internal fun WordSearchGridCanvas(
 
                 hintedCell?.let { hint ->
                     drawCircle(
-                        color = AmberGold.copy(alpha = 0.42f),
-                        radius = minOf(cW, cH) * 0.44f,
+                        color = AmberGold.copy(alpha = 0.45f),
+                        radius = minOf(cW, cH) * hintPulseFraction,
                         center = cellCenter(hint.row, hint.col)
                     )
                 }
