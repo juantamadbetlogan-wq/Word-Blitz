@@ -231,6 +231,7 @@ private fun WordRushAuthenticatedOrOfflineHost(
 
     val activeSession by viewModel.activeSession.collectAsStateWithLifecycle()
     val categoryRecords by viewModel.categoryRecords.collectAsStateWithLifecycle()
+    val megaRecords by viewModel.megaRecords.collectAsStateWithLifecycle()
     val soundEnabled by viewModel.soundEnabled.collectAsStateWithLifecycle()
     val musicEnabled by viewModel.musicEnabled.collectAsStateWithLifecycle()
     val levelClearedAdSignal by viewModel.levelClearedAdSignal.collectAsStateWithLifecycle()
@@ -243,6 +244,7 @@ private fun WordRushAuthenticatedOrOfflineHost(
             currentUserId = viewModel.currentUserId,
             playerDisplayName = viewModel.playerDisplayName,
             categoryRecord = categoryRecords[session.category],
+            megaRecord = megaRecords[session.category],
             soundEnabled = soundEnabled,
             musicEnabled = musicEnabled,
             levelClearedAdSignal = levelClearedAdSignal,

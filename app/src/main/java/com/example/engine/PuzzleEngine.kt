@@ -6,6 +6,7 @@ import com.example.model.GridCell
 import com.example.model.PlacedWord
 import com.example.model.WordCategory
 import com.example.model.WordSearchBoard
+import com.example.model.megaWordCountForGridSize
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -14,7 +15,7 @@ import kotlin.math.abs
 import kotlin.random.Random
 
 @Suppress("UNUSED_PARAMETER")
-class PuzzleEngine(context: Context) {
+class PuzzleEngine(context: Context? = null) {
 
     fun todayDateString(): String {
         val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -72,6 +73,35 @@ class PuzzleEngine(context: Context) {
             rows = gridSize,
             cols = gridSize,
             targetWordCount = wordCount,
+            rng = rng,
+            challengeDate = null
+        )
+    }
+
+    fun generateMegaBoard(
+        category: WordCategory = WordCategory.ALL,
+        gridSize: Int = 12,
+        targetWordCount: Int = megaWordCountForGridSize(gridSize),
+        seed: Long = System.nanoTime(),
+        availableTopics: List<WordCategory> = WordCategory.starterTopics
+    ): WordSearchBoard {
+        val safeGridSize = gridSize.coerceIn(8, 12)
+        val safeWordCount = targetWordCount.coerceIn(8, 32)
+        val rng = Random(seed)
+        val poolTopics = availableTopics.ifEmpty { WordCategory.starterTopics }
+        val candidates = if (category == WordCategory.ALL) {
+            poolTopics.flatMap { wordsForCategory(it) }.distinct()
+        } else {
+            wordsForCategory(category)
+        }
+        val baseTitle = if (category == WordCategory.ALL) "Mega Mix" else "${category.displayName} Mega"
+        return buildWordSearchGrid(
+            themeName = "$baseTitle ${safeGridSize}×${safeGridSize}",
+            category = category,
+            candidateWords = candidates,
+            rows = safeGridSize,
+            cols = safeGridSize,
+            targetWordCount = safeWordCount,
             rng = rng,
             challengeDate = null
         )
@@ -283,51 +313,75 @@ class PuzzleEngine(context: Context) {
         private val CATEGORY_WORDS: Map<WordCategory, List<String>> = mapOf(
             WordCategory.ANIMALS to listOf(
                 "TIGER", "EAGLE", "PANDA", "OTTER", "FALCON", "WOLF", "ZEBRA", "KOALA",
-                "LION", "HAWK", "DEER", "FOX", "WHALE", "SHARK", "DOLPHIN", "PANTHER"
+                "LION", "HAWK", "DEER", "FOX", "WHALE", "SHARK", "DOLPHIN", "PANTHER",
+                "JAGUAR", "CHEETAH", "GIRAFFE", "BADGER", "BEAVER", "COBRA", "PENGUIN", "RABBIT",
+                "MONKEY", "PARROT", "RAVEN", "LYNX", "MOOSE", "BISON", "CAMEL", "SEAL"
             ),
             WordCategory.GEOGRAPHY to listOf(
                 "RIVER", "CANYON", "ISLAND", "VALLEY", "OCEAN", "DESERT", "GLACIER", "SUMMIT",
-                "HARBOR", "DELTA", "FOREST", "FJORD", "PLATEAU", "CORAL", "COAST", "VOLCANO"
+                "HARBOR", "DELTA", "FOREST", "FJORD", "PLATEAU", "CORAL", "COAST", "VOLCANO",
+                "TUNDRA", "LAGOON", "PRAIRIE", "CREEK", "GORGE", "PLAIN", "CRATER", "MEADOW",
+                "ATOLL", "REEF", "BASIN", "RIDGE", "CLIFF", "MARSH", "BAYOU", "STRAIT"
             ),
             WordCategory.SPACE to listOf(
                 "PLANET", "GALAXY", "STAR", "COMET", "ORBIT", "MOON", "SOLAR", "NEBULA",
-                "METEOR", "COSMOS", "NOVA", "SPACE", "SATURN", "ECLIPSE", "QUASAR", "ROCKET"
+                "METEOR", "COSMOS", "NOVA", "SPACE", "SATURN", "ECLIPSE", "QUASAR", "ROCKET",
+                "PULSAR", "VENUS", "MARS", "JUPITER", "URANUS", "CRATER", "LUNAR", "ASTRAL",
+                "APOGEE", "ZENITH", "AURORA", "PHOTON", "ROVER", "PROBE", "STELLAR", "CORONA"
             ),
             WordCategory.FOOD to listOf(
                 "MANGO", "ROAST", "SPICE", "TOAST", "PASTA", "BREAD", "HONEY", "CREAM",
-                "APPLE", "BERRY", "SAUCE", "SUGAR", "PIZZA", "OLIVE", "MELON", "NOODLE"
+                "APPLE", "BERRY", "SAUCE", "SUGAR", "PIZZA", "OLIVE", "MELON", "NOODLE",
+                "GARLIC", "GINGER", "LEMON", "PEACH", "WAFFLE", "BAGEL", "CHEESE", "BUTTER",
+                "PEPPER", "BASIL", "SALAD", "STEAK", "TACO", "PRETZEL", "MUFFIN", "COCOA"
             ),
             WordCategory.SPORTS to listOf(
                 "SOCCER", "TENNIS", "HOCKEY", "SPRINT", "TROPHY", "GOAL", "COACH", "MEDAL",
-                "BOXING", "GOLF", "ROWING", "SURFING", "RELAY", "ARENA", "PITCH", "VOLLEY"
+                "BOXING", "GOLF", "ROWING", "SURFING", "RELAY", "ARENA", "PITCH", "VOLLEY",
+                "RUGBY", "SKIING", "DIVING", "KARATE", "HURDLE", "TRACK", "DERBY", "LEAGUE",
+                "JAVELIN", "SCORE", "FINALS", "TEAM", "RACQUET", "HELMET", "SKATE", "ARCHERY"
             ),
             WordCategory.SCIENCE to listOf(
                 "ATOM", "PROTON", "ENERGY", "LASER", "PRISM", "MAGNET", "CELL", "OXYGEN",
-                "GRAVITY", "QUARTZ", "FOSSIL", "GENOME", "NEURON", "PHOTON", "SOLAR", "ORBITAL"
+                "GRAVITY", "QUARTZ", "FOSSIL", "GENOME", "NEURON", "PHOTON", "SOLAR", "ORBITAL",
+                "PLASMA", "OPTICS", "FORCE", "MASS", "JOULE", "WATT", "NEWTON", "THEORY",
+                "LAB", "DATA", "TEST", "COMPASS", "STATIC", "INERTIA", "SPECTRUM", "RADAR"
             ),
             WordCategory.MUSIC to listOf(
                 "RHYTHM", "CHORD", "PIANO", "GUITAR", "TEMPO", "MELODY", "SONG", "BEAT",
-                "FLUTE", "DRUM", "VIOLIN", "NOTE", "CELLO", "CHORUS", "TRUMPET", "SONATA"
+                "FLUTE", "DRUM", "VIOLIN", "NOTE", "CELLO", "CHORUS", "TRUMPET", "SONATA",
+                "OPERA", "JAZZ", "BLUES", "LYRIC", "HARP", "BANJO", "SAX", "ORGAN",
+                "WALTZ", "ARIA", "TUNING", "SCALE", "OCTAVE", "TREBLE", "BASS", "ENCORE"
             ),
             WordCategory.BIOLOGY to listOf(
                 "ENZYME", "MITOSIS", "CELL", "GENOME", "FLORA", "FAUNA", "SPORE", "POLLEN",
-                "TISSUE", "ORGAN", "XYLEM", "PLASMA", "MEMBRANE", "MICROBE", "BIOME", "NUCLEUS"
+                "TISSUE", "ORGAN", "XYLEM", "PLASMA", "MEMBRANE", "MICROBE", "BIOME", "NUCLEUS",
+                "AMINO", "PROTEIN", "FUNGI", "ALGAE", "STOMA", "PHLOEM", "FOSSIL", "SPECIES",
+                "HERB", "CORAL", "LARVA", "GILL", "NERVE", "BLOOD", "HEART", "BONE"
             ),
             WordCategory.CHEMISTRY to listOf(
                 "CARBON", "SODIUM", "ALKALI", "ACID", "VALENCE", "ISOTOPE", "POLYMER", "ETHANOL",
-                "TITRATE", "CRYSTAL", "IONIC", "SOLVENT", "ALLOY", "CATALYST", "HELIUM", "NEON"
+                "TITRATE", "CRYSTAL", "IONIC", "SOLVENT", "ALLOY", "CATALYST", "HELIUM", "NEON",
+                "ARGON", "BORON", "SILICON", "COPPER", "ZINC", "COBALT", "NICKEL", "OZONE",
+                "OXIDE", "ESTER", "BENZENE", "MOLAR", "ANODE", "CATHODE", "SALT", "SULFUR"
             ),
             WordCategory.MATH to listOf(
                 "ALGEBRA", "VECTOR", "MATRIX", "PRIME", "RADIUS", "TANGENT", "PRISM", "FRACTION",
-                "FACTOR", "POLYGON", "CHORD", "COSINE", "BINARY", "MEDIAN", "VERTEX", "DECIMAL"
+                "FACTOR", "POLYGON", "CHORD", "COSINE", "BINARY", "MEDIAN", "VERTEX", "DECIMAL",
+                "ANGLE", "RATIO", "GRAPH", "SINE", "SLOPE", "SPHERE", "CUBE", "CONE",
+                "INTEGRAL", "LIMIT", "THEOREM", "SCALAR", "DIGIT", "SUM", "ROOT", "ARC"
             ),
             WordCategory.POLITICS to listOf(
                 "SENATE", "BALLOT", "TREATY", "CIVIC", "STATUTE", "VETO", "COUNCIL", "CABINET",
-                "REFORM", "ELECTOR", "QUORUM", "ENACT", "CHARTER", "POLICY", "SUMMIT", "DELEGATE"
+                "REFORM", "ELECTOR", "QUORUM", "ENACT", "CHARTER", "POLICY", "SUMMIT", "DELEGATE",
+                "VOTER", "MAYOR", "DECREE", "GOVERN", "FORUM", "BILL", "COURT", "CENSUS",
+                "RIGHTS", "STATE", "NATION", "EMBASSY", "DIPLOMAT", "CHAMBER", "TARIFF", "ACT"
             ),
             WordCategory.HISTORY to listOf(
                 "EMPIRE", "RELIC", "DYNASTY", "CHRONO", "ARCHIVE", "FORTRESS", "COLONY", "PHARAOH",
-                "KNIGHT", "MONARCH", "GUILD", "BRONZE", "SCROLL", "TEMPLE", "ANCIENT", "HERITAGE"
+                "KNIGHT", "MONARCH", "GUILD", "BRONZE", "SCROLL", "TEMPLE", "ANCIENT", "HERITAGE",
+                "VIKING", "SPARTA", "ROME", "CASTLE", "ARMOR", "CROWN", "TREATY", "FEUDAL",
+                "ERA", "EPOCH", "ARTIFACT", "VOYAGE", "MUSEUM", "SCEPTRE", "PYRAMID", "TRIBUTE"
             )
         )
     }

@@ -33,6 +33,14 @@
           "type": "integer",
           "description": "Best score in Solo Category mode."
         },
+        "bestScoreMega": {
+          "type": "integer",
+          "description": "Best score in Mega Grid 12x12 mode."
+        },
+        "bestWordsMega": {
+          "type": "integer",
+          "description": "Most words found in 2 minutes in Mega Grid mode."
+        },
         "totalScore": {
           "type": "integer",
           "description": "Cumulative score across all completed runs."
@@ -102,7 +110,7 @@
         },
         "mode": {
           "type": "string",
-          "enum": ["TIME_KILLER_45S", "TIME_KILLER_2M", "TIME_KILLER_5M", "DAILY_CHALLENGE", "SOLO_CATEGORY"],
+          "enum": ["TIME_KILLER_45S", "TIME_KILLER_2M", "TIME_KILLER_5M", "DAILY_CHALLENGE", "SOLO_CATEGORY", "MEGA_GRID"],
           "description": "Game mode identifier."
         },
         "score": {
@@ -165,7 +173,7 @@
         },
         "mode": {
           "type": "string",
-          "enum": ["TIME_KILLER_45S", "TIME_KILLER_2M", "TIME_KILLER_5M", "DAILY_CHALLENGE", "SOLO_CATEGORY"],
+          "enum": ["TIME_KILLER_45S", "TIME_KILLER_2M", "TIME_KILLER_5M", "DAILY_CHALLENGE", "SOLO_CATEGORY", "MEGA_GRID"],
           "description": "Game mode for this leaderboard entry."
         },
         "score": {
@@ -280,6 +288,21 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["categoryId", "holderUid", "holderName", "highScore", "wordsFound", "updatedAt"]
+    },
+    "MegaCategoryRecord": {
+      "title": "MegaCategoryRecord",
+      "description": "Record holder for most words found on the dynamic Mega Grid (8x8 to 12x12, 1m to 4m) per category.",
+      "type": "object",
+      "properties": {
+        "categoryId": { "type": "string" },
+        "holderUid": { "type": "string" },
+        "holderName": { "type": "string" },
+        "wordsFound": { "type": "integer" },
+        "score": { "type": "integer" },
+        "durationSeconds": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["categoryId", "holderUid", "holderName", "wordsFound", "score", "durationSeconds", "updatedAt"]
     }
   },
   "firestore": {
@@ -302,6 +325,10 @@
     "/category_records/{categoryId}": {
       "schema": { "$ref": "#/entities/CategoryRecord" },
       "description": "Real-time high score leader per word category."
+    },
+    "/mega_records/{categoryId}": {
+      "schema": { "$ref": "#/entities/MegaCategoryRecord" },
+      "description": "Mega Grid (8x8 to 12x12, 1m to 4m) words-found record per word category."
     }
   }
 }

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Leaderboard
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Lock
@@ -64,6 +65,8 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -90,15 +93,25 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import com.example.model.CategoryRecord
 import com.example.model.ChallengeTaskTier
 import com.example.model.DuelChallenge
 import com.example.model.DuelStatus
 import com.example.model.GameMode
 import com.example.model.LocalPlayerStats
+import com.example.model.MEGA_MAX_DURATION_MINUTES
+import com.example.model.MEGA_MIN_DURATION_MINUTES
+import com.example.model.MegaCategoryRecord
 import com.example.model.UiState
 import com.example.model.UserProfile
 import com.example.model.WordCategory
+import com.example.model.formatMegaDurationShort
+import com.example.model.formatMegaDurationWords
+import com.example.model.megaGridSpecForDuration
 import com.example.ui.components.PlayerAvatar
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CobaltSecondary
@@ -127,6 +140,8 @@ fun HomeHubScreen(
     val selectedLeaderboardMode by viewModel.selectedLeaderboardMode.collectAsStateWithLifecycle()
     val duelChallenges by viewModel.duelChallenges.collectAsStateWithLifecycle()
     val categoryRecords by viewModel.categoryRecords.collectAsStateWithLifecycle()
+    val megaRecords by viewModel.megaRecords.collectAsStateWithLifecycle()
+    val megaGridDurationSeconds by viewModel.megaGridDurationSeconds.collectAsStateWithLifecycle()
     val soundEnabled by viewModel.soundEnabled.collectAsStateWithLifecycle()
     val musicEnabled by viewModel.musicEnabled.collectAsStateWithLifecycle()
     val syncMessage by viewModel.syncMessage.collectAsStateWithLifecycle()
@@ -235,6 +250,8 @@ fun HomeHubScreen(
                                     localStats = localStats,
                                     cloudProfile = cloudProfile,
                                     categoryRecords = categoryRecords,
+                                    megaRecords = megaRecords,
+                                    megaGridDurationSeconds = megaGridDurationSeconds,
                                     selectedMode = selectedTimeKillerMode,
                                     selectedCategory = selectedCategory,
                                     onWatchCoinsAd = onWatchCoinsAd,
@@ -393,6 +410,8 @@ private fun PlayHubTab(
     localStats: LocalPlayerStats,
     cloudProfile: UiState<UserProfile?>,
     categoryRecords: Map<WordCategory, CategoryRecord>,
+    megaRecords: Map<WordCategory, MegaCategoryRecord>,
+    megaGridDurationSeconds: Int,
     selectedMode: GameMode,
     selectedCategory: WordCategory,
     onWatchCoinsAd: () -> Unit,
@@ -409,6 +428,7 @@ private fun PlayHubTab(
     val best2m = maxOf(localStats.bestScore2m, (profileData?.bestScore2m ?: 0L).toInt())
     val best5m = maxOf(localStats.bestScore5m, (profileData?.bestScore5m ?: 0L).toInt())
     val bestSolo = maxOf(localStats.bestScoreSolo, (profileData?.bestScoreSolo ?: 0L).toInt())
+    val bestWordsMega = maxOf(localStats.bestWordsMega, (profileData?.bestWordsMega ?: 0L).toInt())
     val totalWords = maxOf(localStats.totalWordsFound, (profileData?.totalWordsFound ?: 0L).toInt())
     val totalScore = maxOf(localStats.totalScore, (profileData?.totalScore ?: 0L).toInt())
     val gamesPlayed = maxOf(localStats.gamesPlayed, (profileData?.gamesPlayed ?: 0L).toInt())
@@ -954,6 +974,28 @@ private fun PlayHubTab(
 
         Spacer(modifier = Modifier.height(16.dp))
 
+        // Mega Grid (8x8 to 12x12) Beat-the-Record Card with Minute-Only Time Slider
+        MegaGridModeCard(
+            selectedCategory = selectedCategory,
+            megaDurationSeconds = megaGridDurationSeconds,
+            bestWordsMega = bestWordsMega,
+            megaRecords = megaRecords,
+            currentUserId = viewModel.currentUserId,
+            challengesCount = localStats.challengesCount,
+            unlockedCategories = localStats.unlockedCategories,
+            onMegaMinutesChange = viewModel::setMegaGridDurationMinutes,
+            onSelectCategory = { cat ->
+                if (cat.isUnlocked(localStats.challengesCount, localStats.unlockedCategories)) {
+                    viewModel.selectCategory(cat)
+                } else {
+                    categoryToUnlock = cat
+                }
+            },
+            onPlayMega = { cat -> viewModel.startNewGame(GameMode.MEGA_GRID, cat) }
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
         // Time Killer Mode Selector Card
         Card(
             shape = MaterialTheme.shapes.large,
@@ -1420,6 +1462,384 @@ internal fun MiniStatCard(
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+@Composable
+private fun MegaGridModeCard(
+    selectedCategory: WordCategory,
+    megaDurationSeconds: Int,
+    bestWordsMega: Int,
+    megaRecords: Map<WordCategory, MegaCategoryRecord>,
+    currentUserId: String?,
+    challengesCount: Int,
+    unlockedCategories: Set<String>,
+    onMegaMinutesChange: (Int) -> Unit,
+    onSelectCategory: (WordCategory) -> Unit,
+    onPlayMega: (WordCategory) -> Unit
+) {
+    val selectedRecord = megaRecords[selectedCategory]
+    val activeMegaRecords = WordCategory.entries.mapNotNull { cat ->
+        megaRecords[cat]?.takeIf { it.wordsFound > 0L }?.let { cat to it }
+    }
+    val gridSpec = megaGridSpecForDuration(megaDurationSeconds)
+    val gridLabel = "${gridSpec.gridSize}×${gridSpec.gridSize}"
+
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.5.dp, IndigoViolet.copy(alpha = 0.55f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("mega_grid_mode_card")
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(IndigoViolet.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GridOn,
+                            contentDescription = null,
+                            tint = IndigoViolet
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Mega Grid ($gridLabel)",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "$gridLabel grid • Up to ${gridSpec.targetWordCount} words",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Surface(
+                    color = IndigoViolet.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(
+                        text = if (bestWordsMega > 0) "Best ${bestWordsMega}w" else gridLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = IndigoViolet,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Minute-Only Timer Slider (1m - 4m) with Auto-Adjusting Live Grid Preview (8x8 to 12x12)
+            Surface(
+                color = IndigoViolet.copy(alpha = 0.08f),
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            MegaGridLivePreview(
+                                gridSize = gridSpec.gridSize,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("mega_grid_live_preview")
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Timer,
+                                        contentDescription = null,
+                                        tint = IndigoViolet,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Timer & Grid Size",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Text(
+                                    text = "$gridLabel Grid • ${gridSpec.targetWordCount} words",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CobaltSecondary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.testTag("mega_grid_size_label")
+                                )
+                            }
+                        }
+
+                        Surface(
+                            color = IndigoViolet,
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(
+                                text = formatMegaDurationWords(gridSpec.durationSeconds),
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .testTag("mega_timer_value_label")
+                            )
+                        }
+                    }
+
+                    Slider(
+                        value = gridSpec.minutes.toFloat(),
+                        onValueChange = { raw ->
+                            onMegaMinutesChange(kotlin.math.round(raw).toInt())
+                        },
+                        valueRange = MEGA_MIN_DURATION_MINUTES.toFloat()..MEGA_MAX_DURATION_MINUTES.toFloat(),
+                        steps = 2, // Minute-only stops: 1, 2, 3, 4 minutes
+                        colors = SliderDefaults.colors(
+                            thumbColor = IndigoViolet,
+                            activeTrackColor = IndigoViolet,
+                            inactiveTrackColor = IndigoViolet.copy(alpha = 0.24f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("mega_timer_slider")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        (MEGA_MIN_DURATION_MINUTES..MEGA_MAX_DURATION_MINUTES).forEach { minute ->
+                            val tickSpec = megaGridSpecForDuration(minute * 60)
+                            val selectedTick = gridSpec.minutes == minute
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onMegaMinutesChange(minute) }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = "${minute}m",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selectedTick) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selectedTick) IndigoViolet else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "${tickSpec.gridSize}×${tickSpec.gridSize}",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (selectedTick) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (selectedTick) CobaltSecondary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Record banner matching: "Player name" found X words in <duration> in Science Category
+            Surface(
+                color = if (selectedRecord != null && selectedRecord.wordsFound > 0L) {
+                    AmberGold.copy(alpha = 0.18f)
+                } else {
+                    IndigoViolet.copy(alpha = 0.08f)
+                },
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (selectedRecord != null && selectedRecord.wordsFound > 0L) {
+                        AmberGold.copy(alpha = 0.7f)
+                    } else {
+                        IndigoViolet.copy(alpha = 0.25f)
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("mega_grid_record_callout")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WorkspacePremium,
+                        contentDescription = null,
+                        tint = AmberGold,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    if (selectedRecord != null && selectedRecord.wordsFound > 0L) {
+                        val isYou = !currentUserId.isNullOrBlank() && selectedRecord.holderUid == currentUserId
+                        val displayHolder = if (isYou) "${selectedRecord.holderName} (You)" else selectedRecord.holderName
+                        val recDurationText = formatMegaDurationWords(selectedRecord.durationSeconds.toInt())
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "\"$displayHolder\" found ${selectedRecord.wordsFound} words in $recDurationText in ${selectedCategory.displayName} Category",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (isYou) {
+                                    "You hold this record (${selectedRecord.score} pts) — push it higher!"
+                                } else {
+                                    "Play and beat the record! (${selectedRecord.score} pts)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CobaltSecondary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "No Mega Grid record yet in ${selectedCategory.displayName} Category — play and set the record!",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            if (activeMegaRecords.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    activeMegaRecords.forEach { (cat, rec) ->
+                        val isSelected = cat == selectedCategory
+                        val unlocked = cat.isUnlocked(challengesCount, unlockedCategories)
+                        Surface(
+                            color = if (isSelected) IndigoViolet else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { onSelectCategory(cat) }
+                        ) {
+                            Text(
+                                text = "${cat.displayName}: ${rec.holderName.substringBefore(" ")} (${rec.wordsFound}w/${formatMegaDurationShort(rec.durationSeconds.toInt())})${if (!unlocked) " 🔒" else ""}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            val durationChip = formatMegaDurationShort(gridSpec.durationSeconds)
+            Button(
+                onClick = { onPlayMega(selectedCategory) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("start_mega_grid_button"),
+                shape = MaterialTheme.shapes.medium,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = IndigoViolet,
+                    contentColor = Color.White
+                )
+            ) {
+                Icon(imageVector = Icons.Rounded.PlayArrow, contentDescription = null)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (selectedRecord != null && selectedRecord.wordsFound > 0L) {
+                        "Beat ${selectedRecord.wordsFound} Words ($gridLabel • $durationChip • ${selectedCategory.displayName})"
+                    } else {
+                        "Play Mega $gridLabel ($durationChip • ${selectedCategory.displayName})"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MegaGridLivePreview(
+    gridSize: Int,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = Color.White,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, IndigoViolet.copy(alpha = 0.45f)),
+        modifier = modifier
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(4.dp)
+        ) {
+            val count = gridSize.coerceIn(8, 12)
+            val gap = 1.dp.toPx()
+            val cellSize = ((minOf(size.width, size.height) - gap * (count - 1)) / count)
+                .coerceAtLeast(1f)
+            val corner = CornerRadius(1.dp.toPx(), 1.dp.toPx())
+            for (r in 0 until count) {
+                for (c in 0 until count) {
+                    val isHighlightDiagonal = r == c && r in 1 until (count - 1)
+                    drawRoundRect(
+                        color = if (isHighlightDiagonal) {
+                            EmeraldTertiary.copy(alpha = 0.85f)
+                        } else {
+                            IndigoViolet.copy(alpha = 0.24f)
+                        },
+                        topLeft = Offset(c * (cellSize + gap), r * (cellSize + gap)),
+                        size = Size(cellSize, cellSize),
+                        cornerRadius = corner
+                    )
+                }
+            }
         }
     }
 }

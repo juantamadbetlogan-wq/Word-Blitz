@@ -41,6 +41,13 @@ enum class GameMode(
         durationSeconds = 0,
         subtitle = "Untimed category levels — clear boards without limit"
     ),
+    MEGA_GRID(
+        id = "MEGA_GRID",
+        title = "Mega Grid",
+        shortLabel = "Mega Grid",
+        durationSeconds = 120,
+        subtitle = "Dynamic 8×8 to 12×12 grid — adjustable 1m to 4m timer"
+    ),
     DAILY_CHALLENGE(
         id = "DAILY_CHALLENGE",
         title = "Daily Challenge",
@@ -185,6 +192,8 @@ data class UserProfile(
     val bestScore2m: Long = 0L,
     val bestScore5m: Long = 0L,
     val bestScoreSolo: Long = 0L,
+    val bestScoreMega: Long = 0L,
+    val bestWordsMega: Long = 0L,
     val totalScore: Long = 0L,
     val totalWordsFound: Long = 0L,
     val gamesPlayed: Long = 0L,
@@ -242,6 +251,22 @@ data class CategoryRecord(
         get() = WordCategory.fromId(categoryId)
 }
 
+@Keep
+@IgnoreExtraProperties
+data class MegaCategoryRecord(
+    @DocumentId val id: String = "",
+    val categoryId: String = WordCategory.ALL.id,
+    val holderUid: String = "",
+    val holderName: String = "Player",
+    val wordsFound: Long = 0L,
+    val score: Long = 0L,
+    val durationSeconds: Long = 120L,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val parsedCategory: WordCategory
+        get() = WordCategory.fromId(categoryId)
+}
+
 data class LocalRunRecord(
     val runId: String,
     val mode: GameMode,
@@ -260,6 +285,8 @@ data class LocalPlayerStats(
     val bestScore2m: Int = 0,
     val bestScore5m: Int = 0,
     val bestScoreSolo: Int = 0,
+    val bestScoreMega: Int = 0,
+    val bestWordsMega: Int = 0,
     val totalScore: Int = 0,
     val totalWordsFound: Int = 0,
     val gamesPlayed: Int = 0,
@@ -317,7 +344,59 @@ fun defaultHintsForMode(mode: GameMode): Int = when (mode) {
     GameMode.TIME_KILLER_2M -> 2
     GameMode.TIME_KILLER_5M -> 3
     GameMode.SOLO_CATEGORY -> 2
+    GameMode.MEGA_GRID -> 3
     GameMode.DAILY_CHALLENGE -> 2
+}
+
+const val MEGA_MIN_DURATION_MINUTES = 1
+const val MEGA_MAX_DURATION_MINUTES = 4
+const val MEGA_MIN_DURATION_SECONDS = MEGA_MIN_DURATION_MINUTES * 60
+const val MEGA_MAX_DURATION_SECONDS = MEGA_MAX_DURATION_MINUTES * 60
+
+data class MegaGridSpec(
+    val durationSeconds: Int,
+    val minutes: Int,
+    val gridSize: Int,
+    val targetWordCount: Int
+)
+
+fun megaGridSpecForDuration(seconds: Int): MegaGridSpec {
+    return when {
+        seconds <= 60 -> MegaGridSpec(durationSeconds = 60, minutes = 1, gridSize = 8, targetWordCount = 12)
+        seconds <= 120 -> MegaGridSpec(durationSeconds = 120, minutes = 2, gridSize = 10, targetWordCount = 18)
+        seconds <= 180 -> MegaGridSpec(durationSeconds = 180, minutes = 3, gridSize = 11, targetWordCount = 24)
+        else -> MegaGridSpec(durationSeconds = 240, minutes = 4, gridSize = 12, targetWordCount = 30)
+    }
+}
+
+fun megaWordCountForGridSize(gridSize: Int): Int = when {
+    gridSize <= 8 -> 12
+    gridSize <= 9 -> 15
+    gridSize <= 10 -> 18
+    gridSize <= 11 -> 24
+    else -> 30
+}
+
+fun formatMegaDurationWords(seconds: Int): String {
+    val clamped = seconds.coerceIn(40, MEGA_MAX_DURATION_SECONDS)
+    val mins = clamped / 60
+    val secs = clamped % 60
+    return when {
+        mins == 0 -> "$secs seconds"
+        secs == 0 -> if (mins == 1) "1 minute" else "$mins minutes"
+        else -> "$mins min $secs sec"
+    }
+}
+
+fun formatMegaDurationShort(seconds: Int): String {
+    val clamped = seconds.coerceIn(40, MEGA_MAX_DURATION_SECONDS)
+    val mins = clamped / 60
+    val secs = clamped % 60
+    return when {
+        mins == 0 -> "${secs}s"
+        secs == 0 -> "${mins}m"
+        else -> "${mins}m ${secs}s"
+    }
 }
 
 enum class DuelStatus {

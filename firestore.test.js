@@ -485,3 +485,107 @@ test("Avatars, coins, progression fields, and new unlockable categories pass Fir
     })
   );
 });
+
+test("Mega Grid mode and mega_records: surpassing wordsFound in 2 minutes succeeds, lower rejected", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertFails(unauthDb.collection("mega_records").get());
+
+  // MEGA_GRID leaderboard & profile updates succeed
+  await assertSucceeds(
+    aliceDb.collection("leaderboard").doc(`${ALICE_UID}_MEGA_GRID`).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      avatarId: "preset:1",
+      mode: "MEGA_GRID",
+      score: 1850,
+      wordsFoundCount: 24,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    bobDb.collection("leaderboard").where("mode", "==", "MEGA_GRID").get()
+  );
+
+  // Alice sets Science 2-min Mega Grid record (24 words)
+  await assertSucceeds(
+    aliceDb.collection("mega_records").doc("SCIENCE").set({
+      categoryId: "SCIENCE",
+      holderUid: ALICE_UID,
+      holderName: "Alice",
+      wordsFound: 24,
+      score: 1850,
+      durationSeconds: 120,
+      updatedAt: now,
+    })
+  );
+
+  // Bob cannot overwrite with fewer words (20 < 24), even with higher score
+  await assertFails(
+    bobDb.collection("mega_records").doc("SCIENCE").update({
+      holderUid: BOB_UID,
+      holderName: "Bob",
+      wordsFound: 20,
+      score: 2100,
+      durationSeconds: 120,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Bob succeeds when beating Alice's 24 words (25 words) using 4 minutes (240s)
+  await assertSucceeds(
+    bobDb.collection("mega_records").doc("SCIENCE").update({
+      holderUid: BOB_UID,
+      holderName: "Bob",
+      wordsFound: 25,
+      score: 1920,
+      durationSeconds: 240,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // 40s minimum succeeds on new category
+  await assertSucceeds(
+    aliceDb.collection("mega_records").doc("BIOLOGY").set({
+      categoryId: "BIOLOGY",
+      holderUid: ALICE_UID,
+      holderName: "Alice",
+      wordsFound: 12,
+      score: 800,
+      durationSeconds: 40,
+      updatedAt: now,
+    })
+  );
+
+  // Out-of-bounds duration (< 40s or > 240s) rejected
+  await assertFails(
+    aliceDb.collection("mega_records").doc("MATH").set({
+      categoryId: "MATH",
+      holderUid: ALICE_UID,
+      holderName: "Alice",
+      wordsFound: 10,
+      score: 600,
+      durationSeconds: 30,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("mega_records").doc("MATH").set({
+      categoryId: "MATH",
+      holderUid: ALICE_UID,
+      holderName: "Alice",
+      wordsFound: 10,
+      score: 600,
+      durationSeconds: 300,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(aliceDb.collection("mega_records").get());
+});
+

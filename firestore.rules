@@ -24,7 +24,7 @@ service cloud.firestore {
     }
 
     function isValidMode(mode) {
-      return mode is string && mode in ['TIME_KILLER_45S', 'TIME_KILLER_2M', 'TIME_KILLER_5M', 'DAILY_CHALLENGE', 'SOLO_CATEGORY'];
+      return mode is string && mode in ['TIME_KILLER_45S', 'TIME_KILLER_2M', 'TIME_KILLER_5M', 'DAILY_CHALLENGE', 'SOLO_CATEGORY', 'MEGA_GRID'];
     }
 
     function isValidDuelStatus(status) {
@@ -51,6 +51,16 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidMegaCategoryRecord(data) {
+      return isValidCategoryId(data.categoryId) &&
+             data.holderUid is string && data.holderUid == request.auth.uid &&
+             data.holderName is string && data.holderName.size() >= 1 && data.holderName.size() <= 50 &&
+             data.wordsFound is int && data.wordsFound >= 1 && data.wordsFound <= 1000 &&
+             data.score is int && data.score >= 0 && data.score <= 1000000 &&
+             data.durationSeconds is int && data.durationSeconds >= 40 && data.durationSeconds <= 240 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     function isValidUserProfile(data) {
       return data.userId is string &&
              data.userId == request.auth.uid &&
@@ -62,6 +72,8 @@ service cloud.firestore {
              data.bestScore2m is int && data.bestScore2m >= 0 && data.bestScore2m <= 1000000 &&
              data.bestScore5m is int && data.bestScore5m >= 0 && data.bestScore5m <= 1000000 &&
              (!('bestScoreSolo' in data) || (data.bestScoreSolo is int && data.bestScoreSolo >= 0 && data.bestScoreSolo <= 1000000)) &&
+             (!('bestScoreMega' in data) || (data.bestScoreMega is int && data.bestScoreMega >= 0 && data.bestScoreMega <= 1000000)) &&
+             (!('bestWordsMega' in data) || (data.bestWordsMega is int && data.bestWordsMega >= 0 && data.bestWordsMega <= 1000)) &&
              data.totalScore is int && data.totalScore >= 0 && data.totalScore <= 100000000 &&
              data.totalWordsFound is int && data.totalWordsFound >= 0 && data.totalWordsFound <= 10000000 &&
              data.gamesPlayed is int && data.gamesPlayed >= 0 && data.gamesPlayed <= 1000000 &&
@@ -144,9 +156,9 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'displayName', 'avatarId', 'bestScore45s', 'bestScore2m',
-                         'bestScore5m', 'bestScoreSolo', 'totalScore', 'totalWordsFound',
-                         'gamesPlayed', 'dailyStreak', 'coins', 'challengesCount',
-                         'unlockedCategories', 'lastDailyDate', 'createdAt', 'updatedAt'
+                         'bestScore5m', 'bestScoreSolo', 'bestScoreMega', 'bestWordsMega',
+                         'totalScore', 'totalWordsFound', 'gamesPlayed', 'dailyStreak', 'coins',
+                         'challengesCount', 'unlockedCategories', 'lastDailyDate', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserProfile(incoming());
 
@@ -158,9 +170,9 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'displayName', 'avatarId', 'bestScore45s', 'bestScore2m', 'bestScore5m',
-                         'bestScoreSolo', 'totalScore', 'totalWordsFound', 'gamesPlayed',
-                         'dailyStreak', 'coins', 'challengesCount', 'unlockedCategories',
-                         'lastDailyDate', 'updatedAt'
+                         'bestScoreSolo', 'bestScoreMega', 'bestWordsMega', 'totalScore',
+                         'totalWordsFound', 'gamesPlayed', 'dailyStreak', 'coins',
+                         'challengesCount', 'unlockedCategories', 'lastDailyDate', 'updatedAt'
                        ]);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
@@ -192,7 +204,7 @@ service cloud.firestore {
       // Public non-PII leaderboard entries; list enforces valid mode filter so queries must scope by mode
       allow get: if isSignedIn() && isValidId(entryId);
       allow list: if isSignedIn() &&
-                     resource.data.mode in ['TIME_KILLER_45S', 'TIME_KILLER_2M', 'TIME_KILLER_5M', 'DAILY_CHALLENGE', 'SOLO_CATEGORY'];
+                     resource.data.mode in ['TIME_KILLER_45S', 'TIME_KILLER_2M', 'TIME_KILLER_5M', 'DAILY_CHALLENGE', 'SOLO_CATEGORY', 'MEGA_GRID'];
 
       allow create: if isSignedIn() &&
                        isValidId(entryId) &&
@@ -321,6 +333,36 @@ service cloud.firestore {
                        (
                          incoming().highScore > existing().highScore ||
                          (incoming().holderUid == existing().holderUid && incoming().highScore >= existing().highScore)
+                       );
+
+      allow delete: if false;
+    }
+
+    match /mega_records/{categoryId} {
+      allow get, list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+                       isValidCategoryId(categoryId) &&
+                       incoming().categoryId == categoryId &&
+                       incoming().keys().hasAll([
+                         'categoryId', 'holderUid', 'holderName', 'wordsFound', 'score', 'durationSeconds', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'categoryId', 'holderUid', 'holderName', 'wordsFound', 'score', 'durationSeconds', 'updatedAt'
+                       ]) &&
+                       isValidMegaCategoryRecord(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidCategoryId(categoryId) &&
+                       incoming().categoryId == existing().categoryId &&
+                       isValidMegaCategoryRecord(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'holderUid', 'holderName', 'wordsFound', 'score', 'durationSeconds', 'updatedAt'
+                       ]) &&
+                       (
+                         incoming().wordsFound > existing().wordsFound ||
+                         (incoming().wordsFound == existing().wordsFound && incoming().score > existing().score) ||
+                         (incoming().holderUid == existing().holderUid && incoming().wordsFound >= existing().wordsFound && incoming().score >= existing().score)
                        );
 
       allow delete: if false;

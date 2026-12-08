@@ -8,6 +8,7 @@ import com.example.model.GameMode
 import com.example.model.GameRun
 import com.example.model.LeaderboardEntry
 import com.example.model.LocalRunRecord
+import com.example.model.MegaCategoryRecord
 import com.example.model.UserProfile
 import com.example.model.WordCategory
 import com.example.util.AvatarCatalog
@@ -128,10 +129,19 @@ class WordRushRepository(
                                 entries
                             }
                         }
-                        .sortedWith(
-                            compareByDescending<LeaderboardEntry> { it.score }
-                                .thenByDescending { it.wordsFoundCount }
-                        )
+                        .let { entries ->
+                            if (mode == GameMode.MEGA_GRID) {
+                                entries.sortedWith(
+                                    compareByDescending<LeaderboardEntry> { it.wordsFoundCount }
+                                        .thenByDescending { it.score }
+                                )
+                            } else {
+                                entries.sortedWith(
+                                    compareByDescending<LeaderboardEntry> { it.score }
+                                        .thenByDescending { it.wordsFoundCount }
+                                )
+                            }
+                        }
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -165,6 +175,8 @@ class WordRushRepository(
                     "bestScore2m" to 0L,
                     "bestScore5m" to 0L,
                     "bestScoreSolo" to 0L,
+                    "bestScoreMega" to 0L,
+                    "bestWordsMega" to 0L,
                     "totalScore" to 0L,
                     "totalWordsFound" to 0L,
                     "gamesPlayed" to 0L,
@@ -238,6 +250,8 @@ class WordRushRepository(
                 val newBest2m = if (run.mode == GameMode.TIME_KILLER_2M) boundedScore else 0L
                 val newBest5m = if (run.mode == GameMode.TIME_KILLER_5M) boundedScore else 0L
                 val newBestSolo = if (run.mode == GameMode.SOLO_CATEGORY) boundedScore else 0L
+                val newBestMega = if (run.mode == GameMode.MEGA_GRID) boundedScore else 0L
+                val newBestWordsMega = if (run.mode == GameMode.MEGA_GRID) boundedWords else 0L
                 val initStreak = if (run.mode == GameMode.DAILY_CHALLENGE && !run.challengeDate.isNullOrBlank()) 1L else 0L
                 val createProfilePayload = mutableMapOf<String, Any?>(
                     "userId" to uid,
@@ -247,6 +261,8 @@ class WordRushRepository(
                     "bestScore2m" to newBest2m,
                     "bestScore5m" to newBest5m,
                     "bestScoreSolo" to newBestSolo,
+                    "bestScoreMega" to newBestMega,
+                    "bestWordsMega" to newBestWordsMega,
                     "totalScore" to boundedScore,
                     "totalWordsFound" to boundedWords,
                     "gamesPlayed" to 1L,
@@ -264,6 +280,8 @@ class WordRushRepository(
                 val curBest2m = userSnap.getLong("bestScore2m") ?: 0L
                 val curBest5m = userSnap.getLong("bestScore5m") ?: 0L
                 val curBestSolo = userSnap.getLong("bestScoreSolo") ?: 0L
+                val curBestMega = userSnap.getLong("bestScoreMega") ?: 0L
+                val curBestWordsMega = userSnap.getLong("bestWordsMega") ?: 0L
                 val curTotalScore = userSnap.getLong("totalScore") ?: 0L
                 val curTotalWords = userSnap.getLong("totalWordsFound") ?: 0L
                 val curGamesPlayed = userSnap.getLong("gamesPlayed") ?: 0L
@@ -274,6 +292,8 @@ class WordRushRepository(
                 val nextBest2m = if (run.mode == GameMode.TIME_KILLER_2M) maxOf(curBest2m, boundedScore) else curBest2m
                 val nextBest5m = if (run.mode == GameMode.TIME_KILLER_5M) maxOf(curBest5m, boundedScore) else curBest5m
                 val nextBestSolo = if (run.mode == GameMode.SOLO_CATEGORY) maxOf(curBestSolo, boundedScore) else curBestSolo
+                val nextBestMega = if (run.mode == GameMode.MEGA_GRID) maxOf(curBestMega, boundedScore) else curBestMega
+                val nextBestWordsMega = if (run.mode == GameMode.MEGA_GRID) maxOf(curBestWordsMega, boundedWords) else curBestWordsMega
 
                 var nextStreak = curStreak
                 var nextLastDaily = curLastDaily
@@ -290,6 +310,8 @@ class WordRushRepository(
                     "bestScore2m" to nextBest2m.coerceAtMost(1_000_000L),
                     "bestScore5m" to nextBest5m.coerceAtMost(1_000_000L),
                     "bestScoreSolo" to nextBestSolo.coerceAtMost(1_000_000L),
+                    "bestScoreMega" to nextBestMega.coerceAtMost(1_000_000L),
+                    "bestWordsMega" to nextBestWordsMega.coerceAtMost(1_000L),
                     "totalScore" to (curTotalScore + boundedScore).coerceAtMost(100_000_000L),
                     "totalWordsFound" to (curTotalWords + boundedWords).coerceAtMost(10_000_000L),
                     "gamesPlayed" to (curGamesPlayed + 1L).coerceAtMost(1_000_000L),
@@ -400,6 +422,7 @@ class WordRushRepository(
                 sanitizeDocId("${uid}_${GameMode.TIME_KILLER_2M.id}"),
                 sanitizeDocId("${uid}_${GameMode.TIME_KILLER_5M.id}"),
                 sanitizeDocId("${uid}_${GameMode.SOLO_CATEGORY.id}"),
+                sanitizeDocId("${uid}_${GameMode.MEGA_GRID.id}"),
                 sanitizeDocId("${uid}_DAILY_${todayDate}")
             )
             for (entryId in candidateEntryIds) {
@@ -652,6 +675,99 @@ class WordRushRepository(
                                 "holderName" to safeName,
                                 "highScore" to boundedScore,
                                 "wordsFound" to boundedWords,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }.await()
+            Result.success(claimed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, ref.path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeMegaRecords(): Flow<Map<WordCategory, MegaCategoryRecord>> = flow {
+        val uid = requireUserId()
+        val path = "mega_records"
+        emitAll(
+            db.collection("mega_records")
+                .limit(24)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        MegaCategoryRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).associateBy { it.parsedCategory }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun claimMegaCategoryRecord(
+        category: WordCategory,
+        userId: String,
+        displayName: String,
+        wordsFound: Int,
+        score: Int,
+        durationSeconds: Int
+    ): Result<Boolean> {
+        if (wordsFound <= 0) return Result.success(false)
+        val ref = db.collection("mega_records").document(category.id)
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch" }
+            val safeName = sanitizeDisplayName(displayName)
+            val boundedWords = wordsFound.coerceIn(1, 1000).toLong()
+            val boundedScore = score.coerceIn(0, 1_000_000).toLong()
+            val boundedDuration = durationSeconds.coerceIn(40, 240).toLong()
+
+            val claimed = db.runTransaction { tx ->
+                val snap = tx.get(ref)
+                val payload = mapOf(
+                    "categoryId" to category.id,
+                    "holderUid" to uid,
+                    "holderName" to safeName,
+                    "wordsFound" to boundedWords,
+                    "score" to boundedScore,
+                    "durationSeconds" to boundedDuration,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (!snap.exists()) {
+                    tx.set(ref, payload)
+                    true
+                } else {
+                    val currentWords = snap.getLong("wordsFound") ?: 0L
+                    val currentScore = snap.getLong("score") ?: 0L
+                    val currentHolder = snap.getString("holderUid")
+                    val beatsRecord = boundedWords > currentWords ||
+                        (boundedWords == currentWords && boundedScore > currentScore) ||
+                        (currentHolder == uid && boundedWords >= currentWords && boundedScore >= currentScore)
+                    if (beatsRecord) {
+                        tx.update(
+                            ref,
+                            mapOf(
+                                "holderUid" to uid,
+                                "holderName" to safeName,
+                                "wordsFound" to boundedWords,
+                                "score" to boundedScore,
+                                "durationSeconds" to boundedDuration,
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         )

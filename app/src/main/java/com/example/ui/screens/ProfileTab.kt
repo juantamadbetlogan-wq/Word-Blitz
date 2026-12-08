@@ -117,6 +117,8 @@ fun ProfileTab(
     val best2m = maxOf(localStats.bestScore2m, (profile?.bestScore2m ?: 0L).toInt())
     val best5m = maxOf(localStats.bestScore5m, (profile?.bestScore5m ?: 0L).toInt())
     val bestSolo = maxOf(localStats.bestScoreSolo, (profile?.bestScoreSolo ?: 0L).toInt())
+    val bestWordsMega = maxOf(localStats.bestWordsMega, (profile?.bestWordsMega ?: 0L).toInt())
+    val bestScoreMega = maxOf(localStats.bestScoreMega, (profile?.bestScoreMega ?: 0L).toInt())
     val streak = maxOf(localStats.dailyStreak, (profile?.dailyStreak ?: 0L).toInt())
 
     val developerEmail = stringResource(R.string.developer_email)
@@ -217,6 +219,14 @@ fun ProfileTab(
                 ) {
                     MiniStatCard("5m Best", "$best5m", EmeraldTertiary, Modifier.weight(1f))
                     MiniStatCard("Solo Best", "$bestSolo", IndigoViolet, Modifier.weight(1f))
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MiniStatCard("Mega Words", "${bestWordsMega}w", IndigoViolet, Modifier.weight(1f))
+                    MiniStatCard("Mega Score", "$bestScoreMega", AmberGold, Modifier.weight(1f))
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))

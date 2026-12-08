@@ -552,8 +552,13 @@ private fun LeaderboardRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val isMegaEntry = entry.mode == GameMode.MEGA_GRID.id
                 Text(
-                    text = "${entry.wordsFoundCount} words • ${entry.score} pts",
+                    text = if (isMegaEntry) {
+                        "${entry.wordsFoundCount} words (Mega Grid) • ${entry.score} pts"
+                    } else {
+                        "${entry.wordsFoundCount} words • ${entry.score} pts"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -580,7 +585,7 @@ private fun LeaderboardRow(
                 }
             } else {
                 Text(
-                    text = "${entry.score} pts",
+                    text = if (entry.mode == GameMode.MEGA_GRID.id) "${entry.wordsFoundCount} words" else "${entry.score} pts",
                     fontFamily = JetBrainsMonoFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp,

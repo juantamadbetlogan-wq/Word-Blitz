@@ -222,6 +222,14 @@ class LocalGameStore(context: Context) {
                 maxOf(current.bestScoreSolo, run.score)
             } else current.bestScoreSolo
 
+            val newBestMega = if (run.mode == GameMode.MEGA_GRID) {
+                maxOf(current.bestScoreMega, run.score)
+            } else current.bestScoreMega
+
+            val newBestWordsMega = if (run.mode == GameMode.MEGA_GRID) {
+                maxOf(current.bestWordsMega, run.wordsFoundCount)
+            } else current.bestWordsMega
+
             var newStreak = current.dailyStreak
             var newLastDaily = current.lastDailyDate
             if (run.mode == GameMode.DAILY_CHALLENGE && !run.challengeDate.isNullOrBlank()) {
@@ -243,6 +251,8 @@ class LocalGameStore(context: Context) {
                 bestScore2m = newBest2m,
                 bestScore5m = newBest5m,
                 bestScoreSolo = newBestSolo,
+                bestScoreMega = newBestMega,
+                bestWordsMega = newBestWordsMega,
                 totalScore = current.totalScore + run.score,
                 totalWordsFound = current.totalWordsFound + run.wordsFoundCount,
                 gamesPlayed = current.gamesPlayed + 1,
@@ -279,6 +289,8 @@ class LocalGameStore(context: Context) {
             put("bestScore2m", stats.bestScore2m)
             put("bestScore5m", stats.bestScore5m)
             put("bestScoreSolo", stats.bestScoreSolo)
+            put("bestScoreMega", stats.bestScoreMega)
+            put("bestWordsMega", stats.bestWordsMega)
             put("totalScore", stats.totalScore)
             put("totalWordsFound", stats.totalWordsFound)
             put("gamesPlayed", stats.gamesPlayed)
@@ -352,6 +364,8 @@ class LocalGameStore(context: Context) {
                 bestScore2m = root.optInt("bestScore2m", 0),
                 bestScore5m = root.optInt("bestScore5m", 0),
                 bestScoreSolo = root.optInt("bestScoreSolo", 0),
+                bestScoreMega = root.optInt("bestScoreMega", 0),
+                bestWordsMega = root.optInt("bestWordsMega", 0),
                 totalScore = root.optInt("totalScore", 0),
                 totalWordsFound = root.optInt("totalWordsFound", 0),
                 gamesPlayed = root.optInt("gamesPlayed", 0),

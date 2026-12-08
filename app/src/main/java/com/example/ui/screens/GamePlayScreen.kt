@@ -106,9 +106,12 @@ import androidx.compose.ui.unit.sp
 import com.example.model.CategoryRecord
 import com.example.model.GameMode
 import com.example.model.GridCell
+import com.example.model.MegaCategoryRecord
 import com.example.model.PlacedWord
 import com.example.model.WordCategory
 import com.example.model.WordSearchBoard
+import com.example.model.formatMegaDurationShort
+import com.example.model.formatMegaDurationWords
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CobaltSecondary
 import com.example.ui.theme.CoralPrimary
@@ -146,6 +149,7 @@ fun GamePlayScreen(
     currentUserId: String?,
     playerDisplayName: String,
     categoryRecord: CategoryRecord?,
+    megaRecord: MegaCategoryRecord? = null,
     soundEnabled: Boolean,
     musicEnabled: Boolean,
     levelClearedAdSignal: Long,
@@ -189,7 +193,9 @@ fun GamePlayScreen(
         if (session.isFinished) {
             RoundSummaryContent(
                 session = session,
+                playerDisplayName = playerDisplayName,
                 categoryRecord = categoryRecord,
+                megaRecord = megaRecord,
                 onPlayAgain = { onPlayAgain(session.mode) },
                 onBackToHub = onExitToHub,
                 modifier = Modifier
@@ -203,6 +209,7 @@ fun GamePlayScreen(
                 currentUserId = currentUserId,
                 playerDisplayName = playerDisplayName,
                 categoryRecord = categoryRecord,
+                megaRecord = megaRecord,
                 soundEnabled = soundEnabled,
                 musicEnabled = musicEnabled,
                 isRewardedAdReady = isRewardedAdReady,
@@ -237,6 +244,7 @@ private fun ActiveWordSearchContent(
     currentUserId: String?,
     playerDisplayName: String,
     categoryRecord: CategoryRecord?,
+    megaRecord: MegaCategoryRecord?,
     soundEnabled: Boolean,
     musicEnabled: Boolean,
     isRewardedAdReady: Boolean,
@@ -511,17 +519,32 @@ private fun ActiveWordSearchContent(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Real-Time Category High Score Leader Banner (updates live via Firestore!)
-        CategoryHighScoreTopBanner(
-            category = session.category,
-            currentScore = session.score,
-            currentUserId = currentUserId,
-            playerDisplayName = playerDisplayName,
-            categoryRecord = categoryRecord,
-            surpassedCategoryRecord = session.surpassedCategoryRecord,
-            surpassedFromHolder = session.surpassedFromHolder,
-            surpassedFromScore = session.surpassedFromScore
-        )
+        if (session.mode == GameMode.MEGA_GRID) {
+            MegaGridRecordTopBanner(
+                category = session.category,
+                gridSize = session.board.rows,
+                sessionDurationSeconds = session.totalSeconds,
+                wordsFoundNow = session.totalWordsFoundInRun,
+                currentUserId = currentUserId,
+                playerDisplayName = playerDisplayName,
+                megaRecord = megaRecord,
+                surpassedMegaRecord = session.surpassedMegaRecord,
+                surpassedMegaFromHolder = session.surpassedMegaFromHolder,
+                surpassedMegaFromWords = session.surpassedMegaFromWords
+            )
+        } else {
+            // Real-Time Category High Score Leader Banner (updates live via Firestore!)
+            CategoryHighScoreTopBanner(
+                category = session.category,
+                currentScore = session.score,
+                currentUserId = currentUserId,
+                playerDisplayName = playerDisplayName,
+                categoryRecord = categoryRecord,
+                surpassedCategoryRecord = session.surpassedCategoryRecord,
+                surpassedFromHolder = session.surpassedFromHolder,
+                surpassedFromScore = session.surpassedFromScore
+            )
+        }
 
         // Async Challenge Target Bar (0 Firestore writes during gameplay!)
         session.challengeInfo?.let { challenge ->
@@ -825,7 +848,8 @@ private fun ActiveWordSearchContent(
 
         WordChipBank(
             placedWords = session.board.placedWords,
-            foundWordNames = session.foundWordNames
+            foundWordNames = session.foundWordNames,
+            compact = session.board.rows >= 11
         )
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -1257,7 +1281,9 @@ internal fun WordSearchGridCanvas(
             val letterFontSize = overrideLetterSize ?: when {
                 cols <= 8 -> 20.sp
                 cols == 9 -> 18.sp
-                else -> 16.sp
+                cols == 10 -> 16.sp
+                cols == 11 -> 14.sp
+                else -> 13.sp
             }
             Column(modifier = Modifier.fillMaxSize()) {
                 for (r in 0 until rows) {
@@ -1345,9 +1371,142 @@ private fun extractLine(start: GridCell, end: GridCell): List<GridCell> {
 }
 
 @Composable
+private fun MegaGridRecordTopBanner(
+    category: WordCategory,
+    gridSize: Int,
+    sessionDurationSeconds: Int,
+    wordsFoundNow: Int,
+    currentUserId: String?,
+    playerDisplayName: String,
+    megaRecord: MegaCategoryRecord?,
+    surpassedMegaRecord: Boolean,
+    surpassedMegaFromHolder: String?,
+    surpassedMegaFromWords: Int
+) {
+    val cloudWords = (megaRecord?.wordsFound ?: 0L).toInt()
+    val isHolderSelf = !currentUserId.isNullOrBlank() && megaRecord?.holderUid == currentUserId
+    val isLeadingNow = surpassedMegaRecord ||
+        (wordsFoundNow > 0 && wordsFoundNow > cloudWords) ||
+        (isHolderSelf && wordsFoundNow > 0 && wordsFoundNow >= cloudWords)
+    val sessionTimeShort = formatMegaDurationShort(sessionDurationSeconds)
+
+    Surface(
+        color = if (isLeadingNow) IndigoViolet.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, if (isLeadingNow) IndigoViolet else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("mega_grid_top_banner")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WorkspacePremium,
+                    contentDescription = null,
+                    tint = if (isLeadingNow) AmberGold else IndigoViolet,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    when {
+                        isLeadingNow -> {
+                            val leaderName = playerDisplayName.substringBefore(" ")
+                            Text(
+                                text = if (!surpassedMegaFromHolder.isNullOrBlank()) {
+                                    "$leaderName beat ${surpassedMegaFromHolder.substringBefore(" ")} ($surpassedMegaFromWords words)!"
+                                } else {
+                                    "NEW ${category.displayName} Mega Record!"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Most words in $sessionTimeShort (${category.displayName})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldTertiary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                        megaRecord != null && cloudWords > 0 -> {
+                            val recordTimeText = formatMegaDurationShort(megaRecord.durationSeconds.toInt())
+                            Text(
+                                text = "\"${megaRecord.holderName}\" found $cloudWords words in $recordTimeText",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${category.displayName} Record • Need ${(cloudWords - wordsFoundNow + 1).coerceAtLeast(1)} more to beat",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = "Mega Grid ${gridSize}×${gridSize} • $sessionTimeShort (${category.displayName})",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Find as many words as you can in ${formatMegaDurationWords(sessionDurationSeconds)}!",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            val displayWords = maxOf(wordsFoundNow, if (isLeadingNow) cloudWords else 0)
+            Surface(
+                color = if (isLeadingNow) IndigoViolet else CobaltSecondary.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(50)
+            ) {
+                Text(
+                    text = if (megaRecord != null && cloudWords > 0 && !isLeadingNow) {
+                        "$wordsFoundNow/${cloudWords}w"
+                    } else {
+                        "${displayWords}w"
+                    },
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    color = if (isLeadingNow) Color.White else CobaltSecondary,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun RoundSummaryContent(
     session: GameSessionState,
+    playerDisplayName: String,
     categoryRecord: CategoryRecord?,
+    megaRecord: MegaCategoryRecord?,
     onPlayAgain: () -> Unit,
     onBackToHub: () -> Unit,
     modifier: Modifier = Modifier
@@ -1363,6 +1522,7 @@ private fun RoundSummaryContent(
             }
         }
         session.mode == GameMode.SOLO_CATEGORY -> "Solo Run Saved!"
+        session.mode == GameMode.MEGA_GRID -> "Mega Grid Complete!"
         session.timeBonusAwarded > 0 -> "Daily Cleared!"
         else -> "Time's Up!"
     }
@@ -1391,6 +1551,22 @@ private fun RoundSummaryContent(
         }
 
         Spacer(modifier = Modifier.height(14.dp))
+
+        if (session.surpassedMegaRecord) {
+            Surface(
+                color = IndigoViolet,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.padding(bottom = 6.dp)
+            ) {
+                Text(
+                    text = "NEW ${session.category.displayName.uppercase()} MEGA RECORD!",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+                )
+            }
+        }
 
         if (session.surpassedCategoryRecord) {
             Surface(
@@ -1424,7 +1600,24 @@ private fun RoundSummaryContent(
             }
         }
 
-        if (!session.surpassedCategoryRecord && categoryRecord != null && categoryRecord.highScore > 0) {
+        if (session.mode == GameMode.MEGA_GRID) {
+            val sessionTimeWords = formatMegaDurationWords(session.totalSeconds)
+            Text(
+                text = "\"$playerDisplayName\" found ${session.totalWordsFoundInRun} words in $sessionTimeWords in ${session.category.displayName} Category",
+                style = MaterialTheme.typography.labelLarge,
+                color = IndigoViolet,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 6.dp)
+            )
+            if (!session.surpassedMegaRecord && megaRecord != null && megaRecord.wordsFound > 0L) {
+                Text(
+                    text = "Record to beat: \"${megaRecord.holderName}\" found ${megaRecord.wordsFound} words in ${formatMegaDurationWords(megaRecord.durationSeconds.toInt())}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+            }
+        } else if (!session.surpassedCategoryRecord && categoryRecord != null && categoryRecord.highScore > 0) {
             Text(
                 text = "${session.category.displayName} Record: ${categoryRecord.holderName} (${categoryRecord.highScore} pts)",
                 style = MaterialTheme.typography.labelMedium,

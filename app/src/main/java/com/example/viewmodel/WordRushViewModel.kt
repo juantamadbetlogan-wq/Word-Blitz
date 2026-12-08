@@ -17,12 +17,18 @@ import com.example.model.GridCell
 import com.example.model.LeaderboardEntry
 import com.example.model.LocalPlayerStats
 import com.example.model.LocalRunRecord
+import com.example.model.MEGA_MAX_DURATION_MINUTES
+import com.example.model.MEGA_MAX_DURATION_SECONDS
+import com.example.model.MEGA_MIN_DURATION_MINUTES
+import com.example.model.MEGA_MIN_DURATION_SECONDS
+import com.example.model.MegaCategoryRecord
 import com.example.model.PlacedWord
 import com.example.model.UiState
 import com.example.model.UserProfile
 import com.example.model.WordCategory
 import com.example.model.WordSearchBoard
 import com.example.model.defaultHintsForMode
+import com.example.model.megaGridSpecForDuration
 import com.example.util.AvatarCatalog
 import com.example.util.BackgroundMusicPlayer
 import com.example.util.SoundEffects
@@ -93,6 +99,9 @@ data class GameSessionState(
     val surpassedCategoryRecord: Boolean = false,
     val surpassedFromHolder: String? = null,
     val surpassedFromScore: Int = 0,
+    val surpassedMegaRecord: Boolean = false,
+    val surpassedMegaFromHolder: String? = null,
+    val surpassedMegaFromWords: Int = 0,
     val effectEventId: Long = 0L,
     val lastEffectKind: GameplayEffectKind = GameplayEffectKind.NONE,
     val lastPraiseText: String? = null,
@@ -255,8 +264,31 @@ class WordRushViewModel(
             MutableStateFlow<Map<WordCategory, CategoryRecord>>(emptyMap()).asStateFlow()
         }
 
+    val megaRecords: StateFlow<Map<WordCategory, MegaCategoryRecord>> =
+        if (repository != null && !currentUserId.isNullOrBlank()) {
+            repository.observeMegaRecords()
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Error observing mega records", firestoreError ?: error)
+                    emit(emptyMap())
+                }
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.Eagerly,
+                    initialValue = emptyMap()
+                )
+        } else {
+            MutableStateFlow<Map<WordCategory, MegaCategoryRecord>>(emptyMap()).asStateFlow()
+        }
+
     private val _selectedTimeKillerMode = MutableStateFlow(GameMode.TIME_KILLER_45S)
     val selectedTimeKillerMode: StateFlow<GameMode> = _selectedTimeKillerMode.asStateFlow()
+
+    private val _megaGridDurationSeconds = MutableStateFlow(120)
+    val megaGridDurationSeconds: StateFlow<Int> = _megaGridDurationSeconds.asStateFlow()
 
     private val _selectedCategory = MutableStateFlow(WordCategory.ALL)
     val selectedCategory: StateFlow<WordCategory> = _selectedCategory.asStateFlow()
@@ -274,6 +306,7 @@ class WordRushViewModel(
     private var timerJob: Job? = null
     private val notifiedChallengeIds = mutableSetOf<String>()
     private var lastBroadcastedCategoryHighScore: Int = 0
+    private var lastBroadcastedMegaWords: Int = 0
 
     init {
         viewModelScope.launch {
@@ -367,9 +400,19 @@ class WordRushViewModel(
     }
 
     fun selectTimeKillerMode(mode: GameMode) {
-        if (mode != GameMode.DAILY_CHALLENGE && mode != GameMode.SOLO_CATEGORY) {
+        if (mode == GameMode.TIME_KILLER_45S || mode == GameMode.TIME_KILLER_2M || mode == GameMode.TIME_KILLER_5M) {
             _selectedTimeKillerMode.value = mode
         }
+    }
+
+    fun setMegaGridDurationMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(MEGA_MIN_DURATION_MINUTES, MEGA_MAX_DURATION_MINUTES)
+        _megaGridDurationSeconds.value = clamped * 60
+    }
+
+    fun setMegaGridDurationSeconds(seconds: Int) {
+        val roundedMinutes = ((seconds + 30) / 60).coerceIn(MEGA_MIN_DURATION_MINUTES, MEGA_MAX_DURATION_MINUTES)
+        _megaGridDurationSeconds.value = roundedMinutes * 60
     }
 
     fun isCategoryUnlocked(category: WordCategory): Boolean {
@@ -466,12 +509,25 @@ class WordRushViewModel(
     fun startNewGame(mode: GameMode, category: WordCategory = _selectedCategory.value) {
         timerJob?.cancel()
         lastBroadcastedCategoryHighScore = 0
+        lastBroadcastedMegaWords = 0
         val effectiveCategory = when {
             mode == GameMode.DAILY_CHALLENGE -> WordCategory.ALL
             isCategoryUnlocked(category) -> category
             else -> WordCategory.ALL
         }
-        val board = createBoard(mode, effectiveCategory, levelNumber = 1, challengeInfo = null, boardIndex = 0)
+        val duration = if (mode == GameMode.MEGA_GRID) {
+            megaGridSpecForDuration(_megaGridDurationSeconds.value).durationSeconds
+        } else {
+            mode.durationSeconds
+        }
+        val board = createBoard(
+            mode = mode,
+            category = effectiveCategory,
+            levelNumber = 1,
+            challengeInfo = null,
+            boardIndex = 0,
+            durationSeconds = duration
+        )
         _activeSession.value = GameSessionState(
             mode = mode,
             category = effectiveCategory,
@@ -479,8 +535,8 @@ class WordRushViewModel(
             hintsRemaining = defaultHintsForMode(mode),
             levelNumber = 1,
             totalWordsInRun = board.placedWords.size,
-            remainingSeconds = mode.durationSeconds,
-            totalSeconds = mode.durationSeconds,
+            remainingSeconds = duration,
+            totalSeconds = duration,
             elapsedSeconds = 0
         )
         startTimer()
@@ -499,6 +555,7 @@ class WordRushViewModel(
         val effectiveCategory = if (isCategoryUnlocked(category)) category else WordCategory.ALL
         timerJob?.cancel()
         lastBroadcastedCategoryHighScore = 0
+        lastBroadcastedMegaWords = 0
         val challengeMode = if (mode == GameMode.TIME_KILLER_2M) GameMode.TIME_KILLER_2M else GameMode.TIME_KILLER_45S
         val boardSeed = abs(System.nanoTime() xor System.currentTimeMillis())
         val challengeInfo = ChallengeSessionInfo(
@@ -535,6 +592,7 @@ class WordRushViewModel(
         if (challenge.id.isBlank() || challenge.opponentId != uid) return
         timerJob?.cancel()
         lastBroadcastedCategoryHighScore = 0
+        lastBroadcastedMegaWords = 0
 
         val challengeMode = challenge.parsedMode
         val category = challenge.parsedCategory
@@ -590,7 +648,8 @@ class WordRushViewModel(
         category: WordCategory,
         levelNumber: Int,
         challengeInfo: ChallengeSessionInfo?,
-        boardIndex: Int
+        boardIndex: Int,
+        durationSeconds: Int = mode.durationSeconds
     ): WordSearchBoard {
         if (challengeInfo != null) {
             return puzzleEngine.generateChallengeBoard(
@@ -629,6 +688,15 @@ class WordRushViewModel(
                 levelNumber = levelNumber,
                 availableTopics = availableTopics
             )
+            GameMode.MEGA_GRID -> {
+                val spec = megaGridSpecForDuration(durationSeconds)
+                puzzleEngine.generateMegaBoard(
+                    category = category,
+                    gridSize = spec.gridSize,
+                    targetWordCount = spec.targetWordCount,
+                    availableTopics = availableTopics
+                )
+            }
             GameMode.DAILY_CHALLENGE -> puzzleEngine.generateDailyBoard(todayDate)
         }
     }
@@ -809,7 +877,8 @@ class WordRushViewModel(
                     category = current.category,
                     levelNumber = nextLevel,
                     challengeInfo = current.challengeInfo,
-                    boardIndex = nextBoardsCleared
+                    boardIndex = nextBoardsCleared,
+                    durationSeconds = current.totalSeconds
                 )
                 _activeSession.update {
                     it?.copy(
@@ -833,6 +902,9 @@ class WordRushViewModel(
                     )
                 }
                 checkAndBroadcastCategoryRecord(current.category, updatedScore, nextWordsFoundInRun)
+                if (current.mode == GameMode.MEGA_GRID) {
+                    checkMegaRecordLive(current.category, nextWordsFoundInRun, updatedScore)
+                }
                 _levelClearedAdSignal.value = _levelClearedAdSignal.value + 1L
             }
         } else {
@@ -855,6 +927,9 @@ class WordRushViewModel(
                 )
             }
             checkAndBroadcastCategoryRecord(current.category, nextScore, nextWordsFoundInRun)
+            if (current.mode == GameMode.MEGA_GRID) {
+                checkMegaRecordLive(current.category, nextWordsFoundInRun, nextScore)
+            }
         }
     }
 
@@ -921,6 +996,56 @@ class WordRushViewModel(
         }
     }
 
+    private fun checkMegaRecordLive(
+        category: WordCategory,
+        wordsFound: Int,
+        score: Int
+    ) {
+        if (wordsFound <= 0) return
+        val existing = megaRecords.value[category]
+        val existingWords = (existing?.wordsFound ?: 0L).toInt()
+        val existingHolder = existing?.holderName
+        val existingHolderUid = existing?.holderUid
+        val currentState = _activeSession.value ?: return
+
+        val justSurpassedAnother = !currentState.surpassedMegaRecord &&
+            existingWords > 0 &&
+            wordsFound > existingWords &&
+            existingHolderUid != currentUserId
+
+        if (justSurpassedAnother) {
+            soundEffects.playChallengeInvite()
+            voiceCoach?.speakNewCategoryRecord()
+            _activeSession.update {
+                it?.copy(
+                    surpassedMegaRecord = true,
+                    surpassedMegaFromHolder = existingHolder,
+                    surpassedMegaFromWords = existingWords,
+                    effectEventId = it.effectEventId + 1L,
+                    lastEffectKind = GameplayEffectKind.NEW_RECORD,
+                    lastPraiseText = "New Mega Record!"
+                )
+            }
+            if (repository != null && !currentUserId.isNullOrBlank() && wordsFound > lastBroadcastedMegaWords) {
+                lastBroadcastedMegaWords = wordsFound
+                viewModelScope.launch {
+                    repository.claimMegaCategoryRecord(
+                        category = category,
+                        userId = currentUserId,
+                        displayName = playerDisplayName,
+                        wordsFound = wordsFound,
+                        score = score,
+                        durationSeconds = currentState.totalSeconds
+                    )
+                }
+            }
+        } else if (existingWords == 0 && !currentState.surpassedMegaRecord) {
+            _activeSession.update {
+                it?.copy(surpassedMegaRecord = true)
+            }
+        }
+    }
+
     fun useHint() {
         val current = _activeSession.value ?: return
         if (current.isFinished || current.isPausedForAd) return
@@ -958,9 +1083,14 @@ class WordRushViewModel(
             GameMode.TIME_KILLER_2M -> statsSnapshot.bestScore2m
             GameMode.TIME_KILLER_5M -> statsSnapshot.bestScore5m
             GameMode.SOLO_CATEGORY -> statsSnapshot.bestScoreSolo
+            GameMode.MEGA_GRID -> statsSnapshot.bestWordsMega
             GameMode.DAILY_CHALLENGE -> 0
         }
-        val isNewBest = current.mode != GameMode.DAILY_CHALLENGE && finalScore > 0 && finalScore > previousBest
+        val isNewBest = when (current.mode) {
+            GameMode.DAILY_CHALLENGE -> false
+            GameMode.MEGA_GRID -> current.totalWordsFoundInRun > 0 && current.totalWordsFoundInRun > previousBest
+            else -> finalScore > 0 && finalScore > previousBest
+        }
         val challenge = current.challengeInfo
         val isChallengeWin = if (challenge?.targetScoreToBeat != null) {
             finalScore >= challenge.targetScoreToBeat
@@ -975,8 +1105,17 @@ class WordRushViewModel(
             (timeBonus > 0 && finalScore > currentHigh && currentHigh > 0 && currentRecord?.holderUid != currentUserId) ||
             (timeBonus > 0 && finalScore > 0 && currentHigh == 0)
 
+        val currentMega = megaRecords.value[current.category]
+        val currentMegaWords = (currentMega?.wordsFound ?: 0L).toInt()
+        val currentMegaScore = (currentMega?.score ?: 0L).toInt()
+        val finalSurpassedMega = current.mode == GameMode.MEGA_GRID && current.totalWordsFoundInRun > 0 && (
+            current.surpassedMegaRecord ||
+                current.totalWordsFoundInRun > currentMegaWords ||
+                (current.totalWordsFoundInRun == currentMegaWords && finalScore > currentMegaScore)
+            )
+
         val wordCoins = (current.totalWordsFoundInRun * 2).coerceAtLeast(if (current.totalWordsFoundInRun > 0) 5 else 0)
-        val recordCoins = if (isNewBest || finalSurpassed) 20 else 0
+        val recordCoins = if (isNewBest || finalSurpassed || finalSurpassedMega) 20 else 0
         val endRoundCoins = wordCoins + recordCoins
 
         _activeSession.value = current.copy(
@@ -987,6 +1126,7 @@ class WordRushViewModel(
             hintedCell = null,
             isNewPersonalBest = isNewBest,
             surpassedCategoryRecord = finalSurpassed,
+            surpassedMegaRecord = finalSurpassedMega,
             coinsEarnedInSession = current.coinsEarnedInSession + endRoundCoins,
             feedbackText = if (timeBonus > 0) "Daily Grid Cleared! +$timeBonus speed bonus" else null,
             isFeedbackPositive = true
@@ -1009,6 +1149,30 @@ class WordRushViewModel(
 
         if (timeBonus > 0) {
             checkAndBroadcastCategoryRecord(current.category, finalScore, current.totalWordsFoundInRun)
+        }
+
+        if (current.mode == GameMode.MEGA_GRID &&
+            current.totalWordsFoundInRun > 0 &&
+            repository != null &&
+            !currentUserId.isNullOrBlank()
+        ) {
+            val shouldWriteMega = current.totalWordsFoundInRun > currentMegaWords ||
+                (current.totalWordsFoundInRun == currentMegaWords && finalScore > currentMegaScore) ||
+                (currentMega?.holderUid == currentUserId &&
+                    current.totalWordsFoundInRun >= currentMegaWords &&
+                    finalScore > currentMegaScore)
+            if (shouldWriteMega) {
+                viewModelScope.launch {
+                    repository.claimMegaCategoryRecord(
+                        category = current.category,
+                        userId = currentUserId,
+                        displayName = playerDisplayName,
+                        wordsFound = current.totalWordsFoundInRun,
+                        score = finalScore,
+                        durationSeconds = current.totalSeconds
+                    )
+                }
+            }
         }
 
         // Submit Challenge Result (1 single Firestore write!) and progress 3/5/8 Challenge Tasks
