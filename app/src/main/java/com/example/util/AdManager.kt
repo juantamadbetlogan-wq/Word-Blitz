@@ -2,7 +2,10 @@ package com.example.util
 
 import android.app.Activity
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import com.example.BuildConfig
 import com.example.R
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdRequest
@@ -15,14 +18,25 @@ import com.google.android.gms.ads.rewarded.RewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import java.io.File
 
 class AdManager(context: Context) {
     private val appContext = context.applicationContext
-    private val rewardedAdUnitId = appContext.getString(R.string.admob_rewarded_hint_id)
-    private val interstitialAdUnitId = appContext.getString(R.string.admob_interstitial_level_id)
+    private val rewardedAdUnitId = if (BuildConfig.DEBUG) {
+        TEST_REWARDED_AD_UNIT_ID
+    } else {
+        appContext.getString(R.string.admob_rewarded_hint_id)
+    }
+    private val interstitialAdUnitId = if (BuildConfig.DEBUG) {
+        TEST_INTERSTITIAL_AD_UNIT_ID
+    } else {
+        appContext.getString(R.string.admob_interstitial_level_id)
+    }
 
     private var interstitialAd: InterstitialAd? = null
     private var isLoadingInterstitial = false
@@ -44,19 +58,37 @@ class AdManager(context: Context) {
         }
     }
 
-    fun initialize() {
+    suspend fun initialize() {
         if (isInitialized) return
         isInitialized = true
-        if (!isPlayServicesAvailable()) {
+        val gmsReady = withContext(Dispatchers.IO) {
+            repairWebViewCacheIfCorrupted(appContext.cacheDir)
+            isPlayServicesAvailable()
+        }
+        if (!gmsReady) {
             Log.i(TAG, "Google Play Services unavailable on this device; skipping AdMob init.")
             return
         }
+        if (adsSdkInitialized) {
+            preloadInterstitialAd()
+            preloadRewardedAd()
+            return
+        }
+        adsSdkInitialized = true
         try {
-            MobileAds.initialize(appContext) {
-                preloadInterstitialAd()
-                preloadRewardedAd()
+            withContext(Dispatchers.IO) {
+                MobileAds.initialize(appContext) {
+                    val mainHandler = Handler(Looper.getMainLooper())
+                    mainHandler.post {
+                        preloadInterstitialAd()
+                    }
+                    mainHandler.postDelayed({
+                        preloadRewardedAd()
+                    }, 300L)
+                }
             }
         } catch (t: Throwable) {
+            adsSdkInitialized = false
             // Safe fallback on non-GMS devices such as Huawei HMS
             Log.w(TAG, "MobileAds unavailable on this device: ${t.message}")
         }
@@ -207,7 +239,52 @@ class AdManager(context: Context) {
         }
     }
 
-    private companion object {
-        const val TAG = "WordRushAds"
+    internal companion object {
+        private const val TAG = "WordRushAds"
+        private const val TEST_REWARDED_AD_UNIT_ID = "ca-app-pub-3940256099942544/5224354917"
+        private const val TEST_INTERSTITIAL_AD_UNIT_ID = "ca-app-pub-3940256099942544/1033173712"
+
+        @Volatile
+        private var adsSdkInitialized = false
+
+        internal fun repairWebViewCacheIfCorrupted(cacheDir: File) {
+            try {
+                val webViewDir = File(cacheDir, "WebView")
+                val defaultDir = File(webViewDir, "Default")
+                val httpCacheDir = File(defaultDir, "HTTP Cache")
+                val codeCacheDir = File(httpCacheDir, "Code Cache")
+
+                // Remove non-directory collisions along the ancestor path
+                listOf(webViewDir, defaultDir, httpCacheDir).forEach { dir ->
+                    if (dir.exists() && !dir.isDirectory) {
+                        dir.delete()
+                    }
+                }
+
+                // If Code Cache exists with an incomplete/corrupted js or wasm SimpleCache directory,
+                // delete Code Cache cleanly so Chromium rebuilds a valid index structure on next init.
+                if (codeCacheDir.exists()) {
+                    val jsDir = File(codeCacheDir, "js")
+                    val wasmDir = File(codeCacheDir, "wasm")
+                    val jsCorrupted = jsDir.exists() && (
+                        !jsDir.isDirectory ||
+                            (!File(jsDir, "index").exists() && !File(jsDir, "index-dir").exists())
+                        )
+                    val wasmCorrupted = wasmDir.exists() && (
+                        !wasmDir.isDirectory ||
+                            (!File(wasmDir, "index").exists() && !File(wasmDir, "index-dir").exists())
+                        )
+                    if (!codeCacheDir.isDirectory || jsCorrupted || wasmCorrupted) {
+                        codeCacheDir.deleteRecursively()
+                    }
+                }
+
+                if (!httpCacheDir.exists()) {
+                    httpCacheDir.mkdirs()
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "WebView cache repair skipped: ${t.message}")
+            }
+        }
     }
 }
