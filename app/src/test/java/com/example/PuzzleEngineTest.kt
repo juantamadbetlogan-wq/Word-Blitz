@@ -14,6 +14,8 @@ import com.example.model.formatMegaDurationShort
 import com.example.model.formatMegaDurationWords
 import com.example.model.megaGridSpecForDuration
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -137,6 +139,211 @@ class PuzzleEngineTest {
         )
         assertEquals(WordCategory.SCIENCE, record.parsedCategory)
         assertEquals(180L, record.durationSeconds)
+    }
+
+    @Test
+    fun megaGridTileCollapsePreservesSurvivingIdsAndSpawnsNewTopTiles() {
+        val engine = PuzzleEngine()
+        val initial = engine.generateMegaBoard(
+            category = WordCategory.SCIENCE,
+            gridSize = 8,
+            targetWordCount = 12,
+            seed = 1234L
+        )
+        val initialTiles = initial.tileGrid
+        assertNotNull(initialTiles)
+        initialTiles!!
+        assertEquals(1L, initial.collapseGeneration)
+        assertEquals(8, initialTiles.size)
+        assertTrue(initialTiles.all { row -> row.size == 8 && row.all { it.dropRows == 8 } })
+        val allInitialIds = initialTiles.flatten().map { it.id }.toSet()
+        assertEquals(64, allInitialIds.size)
+
+        // Ensure tile chars match grid chars
+        for (r in 0 until 8) {
+            for (c in 0 until 8) {
+                assertEquals(initial.grid[r][c], initialTiles[r][c].char)
+            }
+        }
+
+        val targetWord = initial.placedWords.first()
+        val poppedCells = targetWord.cells().toSet()
+        val poppedIds = poppedCells.map { initialTiles[it.row][it.col].id }.toSet()
+
+        val result = engine.collapseMegaBoard(
+            currentBoard = initial,
+            poppedCells = poppedCells,
+            alreadyFoundWords = setOf(targetWord.word),
+            seed = 5678L
+        )
+        val next = result.board
+        val nextTiles = next.tileGrid
+        assertNotNull(nextTiles)
+        nextTiles!!
+        assertEquals(2L, next.collapseGeneration)
+        assertEquals(poppedCells.size, result.poppedCells.size)
+
+        val allNextIds = nextTiles.flatten().map { it.id }.toSet()
+        assertEquals(64, allNextIds.size)
+
+        if (!result.didReshuffle) {
+            // None of the popped tile IDs should remain
+            assertTrue(poppedIds.none { it in allNextIds })
+
+            // Verify per-column gravity: surviving tiles keep their IDs and shift down cleanly,
+            // and empty slots at the top receive fresh tile IDs with dropRows == emptyCount.
+            for (c in 0 until 8) {
+                val expectedSurviving = (0 until 8)
+                    .filter { r -> GridCell(r, c) !in poppedCells }
+                    .map { r -> initialTiles[r][c] }
+                val emptyCount = 8 - expectedSurviving.size
+                for (r in 0 until emptyCount) {
+                    val spawned = nextTiles[r][c]
+                    assertTrue(spawned.id !in allInitialIds)
+                    assertEquals(emptyCount.coerceAtLeast(1), spawned.dropRows)
+                }
+                for (i in expectedSurviving.indices) {
+                    val landed = nextTiles[emptyCount + i][c]
+                    assertEquals(expectedSurviving[i].id, landed.id)
+                    assertEquals(expectedSurviving[i].char, landed.char)
+                    assertEquals(0, landed.dropRows)
+                }
+            }
+        }
+
+        // Verify next.grid stays synced with tileGrid and all placedWords match actual board letters
+        assertTrue(next.placedWords.size >= 3)
+        for (r in 0 until 8) {
+            for (c in 0 until 8) {
+                assertEquals(next.grid[r][c], nextTiles[r][c].char)
+            }
+        }
+        for (pw in next.placedWords) {
+            val spelled = pw.cells().map { cell -> next.grid[cell.row][cell.col] }.joinToString("")
+            assertEquals(pw.word, spelled)
+        }
+    }
+
+    @Test
+    fun megaGridBonusWordMatchAcceptsForwardAndReverseCategoryWordsOnly() {
+        val engine = PuzzleEngine()
+        val cells = listOf(
+            GridCell(1, 1),
+            GridCell(1, 2),
+            GridCell(1, 3),
+            GridCell(1, 4)
+        )
+
+        val forwardMatch = engine.findBonusWordMatch(
+            forward = "ATOM",
+            reverse = "MOTA",
+            cells = cells,
+            category = WordCategory.SCIENCE
+        )
+        assertNotNull(forwardMatch)
+        assertEquals("ATOM", forwardMatch!!.word)
+        assertEquals(1, forwardMatch.startRow)
+        assertEquals(1, forwardMatch.startCol)
+        assertEquals(1, forwardMatch.endRow)
+        assertEquals(4, forwardMatch.endCol)
+
+        val reverseMatch = engine.findBonusWordMatch(
+            forward = "MOTA",
+            reverse = "ATOM",
+            cells = cells,
+            category = WordCategory.SCIENCE
+        )
+        assertNotNull(reverseMatch)
+        assertEquals("ATOM", reverseMatch!!.word)
+        assertEquals(1, reverseMatch.startRow)
+        assertEquals(4, reverseMatch.startCol)
+        assertEquals(1, reverseMatch.endRow)
+        assertEquals(1, reverseMatch.endCol)
+
+        val invalidMatch = engine.findBonusWordMatch(
+            forward = "ZZZZ",
+            reverse = "ZZZZ",
+            cells = cells,
+            category = WordCategory.SCIENCE
+        )
+        assertNull(invalidMatch)
+    }
+
+    @Test
+    fun allGameModesInitializeTileGridAndCollapseAcrossSequentialMatches() {
+        val engine = PuzzleEngine()
+        val boards = listOf(
+            engine.generateTimeKillerBoard(gridSize = 8, wordCount = 6, category = WordCategory.ANIMALS, seed = 11L),
+            engine.generateTimeKillerBoard(gridSize = 9, wordCount = 8, category = WordCategory.GEOGRAPHY, seed = 22L),
+            engine.generateTimeKillerBoard(gridSize = 10, wordCount = 10, category = WordCategory.SPACE, seed = 33L),
+            engine.generateSoloBoard(category = WordCategory.FOOD, levelNumber = 1, seed = 44L),
+            engine.generateDailyBoard(dateString = "2026-12-08"),
+            engine.generateChallengeBoard(
+                mode = GameMode.TIME_KILLER_45S,
+                category = WordCategory.SPORTS,
+                boardSeed = 55L,
+                boardIndex = 0
+            )
+        )
+
+        boards.forEach { board ->
+            val tiles = board.tileGrid
+            assertNotNull(tiles)
+            tiles!!
+            assertEquals(1L, board.collapseGeneration)
+            assertEquals(board.rows, tiles.size)
+            assertTrue(tiles.all { row -> row.size == board.cols && row.all { it.dropRows == board.rows } })
+            val uniqueIds = tiles.flatten().map { it.id }.toSet()
+            assertEquals(board.rows * board.cols, uniqueIds.size)
+        }
+
+        // Simulate clearing an entire 8x8 Time Killer board word by word using collapseLevelBoard
+        var currentBoard = boards.first()
+        val initialTargetCount = currentBoard.placedWords.size
+        val foundSoFar = mutableListOf<PlacedWord>()
+
+        for (step in 0 until initialTargetCount) {
+            val foundNames = foundSoFar.map { it.word }.toSet()
+            val nextTarget = currentBoard.placedWords.first { it.word !in foundNames }
+            val preCollapseTiles = currentBoard.tileGrid!!
+            foundSoFar.add(nextTarget)
+
+            val collapseResult = engine.collapseLevelBoard(
+                currentBoard = currentBoard,
+                matchedWord = nextTarget,
+                alreadyFoundWords = foundSoFar.toList(),
+                seed = 700L + step
+            )
+
+            assertEquals(nextTarget.cells().size, collapseResult.poppedCells.size)
+            assertEquals(nextTarget.cells().size, collapseResult.poppedTiles.size)
+            collapseResult.poppedTiles.forEach { popped ->
+                assertEquals(preCollapseTiles[popped.row][popped.col].id, popped.tileId)
+                assertEquals(preCollapseTiles[popped.row][popped.col].char, popped.char)
+                assertEquals(nextTarget.colorIndex, popped.colorIndex)
+            }
+
+            currentBoard = collapseResult.board
+            assertEquals(step + 2L, currentBoard.collapseGeneration)
+            assertEquals(initialTargetCount, currentBoard.placedWords.size)
+
+            val nextTiles = currentBoard.tileGrid!!
+            assertEquals(currentBoard.rows * currentBoard.cols, nextTiles.flatten().map { it.id }.toSet().size)
+            for (r in 0 until currentBoard.rows) {
+                for (c in 0 until currentBoard.cols) {
+                    assertEquals(currentBoard.grid[r][c], nextTiles[r][c].char)
+                }
+            }
+
+            // Every unfound word remaining in placedWords must spell out accurately at its updated coordinates
+            val updatedFoundNames = foundSoFar.map { it.word }.toSet()
+            currentBoard.placedWords
+                .filter { it.word !in updatedFoundNames }
+                .forEach { unfound ->
+                    val spelled = unfound.cells().map { cell -> currentBoard.grid[cell.row][cell.col] }.joinToString("")
+                    assertEquals(unfound.word, spelled)
+                }
+        }
     }
 }
 

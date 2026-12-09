@@ -18,42 +18,42 @@ enum class GameMode(
         title = "Blitz (< 1 Min)",
         shortLabel = "45s Blitz",
         durationSeconds = 45,
-        subtitle = "Under 1 minute! Fast 8x8 word search"
+        subtitle = "Under 1 minute! Fast 8x8 collapsing word search"
     ),
     TIME_KILLER_2M(
         id = "TIME_KILLER_2M",
         title = "2-Min Rush",
         shortLabel = "2 Min",
         durationSeconds = 120,
-        subtitle = "Classic 2-minute multi-grid word search"
+        subtitle = "Classic 2-minute cascading multi-grid word search"
     ),
     TIME_KILLER_5M(
         id = "TIME_KILLER_5M",
         title = "5-Min Marathon",
         shortLabel = "5 Min",
         durationSeconds = 300,
-        subtitle = "Clear as many grids as possible in 5 minutes"
+        subtitle = "Clear as many cascading grids as possible in 5 minutes"
     ),
     SOLO_CATEGORY(
         id = "SOLO_CATEGORY",
         title = "Solo Category",
         shortLabel = "Solo",
         durationSeconds = 0,
-        subtitle = "Untimed category levels — clear boards without limit"
+        subtitle = "Untimed cascading levels — clear boards without limit"
     ),
     MEGA_GRID(
         id = "MEGA_GRID",
         title = "Mega Grid",
         shortLabel = "Mega Grid",
         durationSeconds = 120,
-        subtitle = "Dynamic 8×8 to 12×12 grid — adjustable 1m to 4m timer"
+        subtitle = "Endless collapsing candy-style tiles (8×8 to 12×12) — 1m to 4m"
     ),
     DAILY_CHALLENGE(
         id = "DAILY_CHALLENGE",
         title = "Daily Challenge",
         shortLabel = "Daily",
         durationSeconds = 120,
-        subtitle = "Today's shared global word search grid"
+        subtitle = "Today's shared global cascading word search grid"
     );
 
     companion object {
@@ -325,6 +325,27 @@ data class PlacedWord(
     }
 }
 
+data class MegaTile(
+    val id: Long,
+    val char: Char,
+    val dropRows: Int = 0
+)
+
+data class PoppedTileInfo(
+    val tileId: Long,
+    val row: Int,
+    val col: Int,
+    val char: Char,
+    val colorIndex: Int = 0
+)
+
+data class MegaCollapseResult(
+    val board: WordSearchBoard,
+    val poppedCells: List<GridCell>,
+    val poppedTiles: List<PoppedTileInfo> = emptyList(),
+    val didReshuffle: Boolean
+)
+
 data class WordSearchBoard(
     val boardId: String,
     val themeName: String,
@@ -333,7 +354,9 @@ data class WordSearchBoard(
     val cols: Int,
     val grid: List<List<Char>>,
     val placedWords: List<PlacedWord>,
-    val challengeDate: String? = null
+    val challengeDate: String? = null,
+    val tileGrid: List<List<MegaTile>>? = null,
+    val collapseGeneration: Long = 0L
 ) {
     val themeCode: String
         get() = themeName.uppercase().replace(Regex("[^A-Z0-9]"), "").take(16).padEnd(4, 'X')

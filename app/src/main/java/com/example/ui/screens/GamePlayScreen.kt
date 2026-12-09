@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -86,10 +87,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.key
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -108,6 +116,7 @@ import com.example.model.GameMode
 import com.example.model.GridCell
 import com.example.model.MegaCategoryRecord
 import com.example.model.PlacedWord
+import com.example.model.PoppedTileInfo
 import com.example.model.WordCategory
 import com.example.model.WordSearchBoard
 import com.example.model.formatMegaDurationShort
@@ -596,7 +605,11 @@ private fun ActiveWordSearchContent(
                     Spacer(modifier = Modifier.width(8.dp))
                 }
                 Text(
-                    text = "${session.foundWords.size}/${session.board.placedWords.size} words",
+                    text = if (session.mode == GameMode.MEGA_GRID) {
+                        "${session.totalWordsFoundInRun} found • Cascade"
+                    } else {
+                        "${session.foundWords.size}/${session.board.placedWords.size} words"
+                    },
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.secondary
                 )
@@ -607,14 +620,20 @@ private fun ActiveWordSearchContent(
 
         LinearProgressIndicator(
             progress = {
-                if (session.board.placedWords.isEmpty()) 0f
-                else session.foundWords.size.toFloat() / session.board.placedWords.size.toFloat()
+                if (session.mode == GameMode.MEGA_GRID) {
+                    val mod = session.totalWordsFoundInRun % 5
+                    if (session.totalWordsFoundInRun > 0 && mod == 0) 1f else mod / 5f
+                } else if (session.board.placedWords.isEmpty()) {
+                    0f
+                } else {
+                    session.foundWords.size.toFloat() / session.board.placedWords.size.toFloat()
+                }
             },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(7.dp)
                 .clip(RoundedCornerShape(4.dp)),
-            color = EmeraldTertiary,
+            color = if (session.mode == GameMode.MEGA_GRID) IndigoViolet else EmeraldTertiary,
             trackColor = MaterialTheme.colorScheme.surfaceVariant
         )
 
@@ -690,28 +709,55 @@ private fun ActiveWordSearchContent(
                     .fillMaxSize()
                     .testTag("word_search_grid")
             ) {
-                WordSearchGridCanvas(
-                    board = session.board,
-                    foundWords = session.foundWords,
-                    hintedCell = session.hintedCell,
-                    dragStart = dragStart,
-                    dragEnd = dragEnd,
-                    onDragUpdated = { start, end ->
-                        if (end != null && end != dragEnd) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSwipeCellChanged()
+                if (session.board.tileGrid != null) {
+                    MegaCascadeGridCanvas(
+                        board = session.board,
+                        poppedCells = session.megaPoppedCells,
+                        poppedTiles = session.poppedTiles,
+                        poppedColorIndex = session.megaPoppedColorIndex,
+                        hintedCell = session.hintedCell,
+                        dragStart = dragStart,
+                        dragEnd = dragEnd,
+                        onDragUpdated = { start, end ->
+                            if (end != null && end != dragEnd) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSwipeCellChanged()
+                            }
+                            dragStart = start
+                            dragEnd = end
+                        },
+                        onDragFinished = { start, end ->
+                            if (start != null && end != null) {
+                                onSubmitSelection(start, end)
+                            }
+                            dragStart = null
+                            dragEnd = null
                         }
-                        dragStart = start
-                        dragEnd = end
-                    },
-                    onDragFinished = { start, end ->
-                        if (start != null && end != null) {
-                            onSubmitSelection(start, end)
+                    )
+                } else {
+                    WordSearchGridCanvas(
+                        board = session.board,
+                        foundWords = session.foundWords,
+                        hintedCell = session.hintedCell,
+                        dragStart = dragStart,
+                        dragEnd = dragEnd,
+                        onDragUpdated = { start, end ->
+                            if (end != null && end != dragEnd) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSwipeCellChanged()
+                            }
+                            dragStart = start
+                            dragEnd = end
+                        },
+                        onDragFinished = { start, end ->
+                            if (start != null && end != null) {
+                                onSubmitSelection(start, end)
+                            }
+                            dragStart = null
+                            dragEnd = null
                         }
-                        dragStart = null
-                        dragEnd = null
-                    }
-                )
+                    )
+                }
             }
 
             // Particle Burst Canvas Overlay
@@ -779,7 +825,11 @@ private fun ActiveWordSearchContent(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "Words to Find",
+                    text = if (session.mode == GameMode.MEGA_GRID) {
+                        "Words on Board (${session.board.placedWords.size})"
+                    } else {
+                        "Words to Find"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onBackground
                 )
@@ -1307,6 +1357,419 @@ internal fun WordSearchGridCanvas(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+private val MegaTileSurfaceColors = listOf(
+    Color(0xFFEEF2FF),
+    Color(0xFFE0F2FE),
+    Color(0xFFECFDF5),
+    Color(0xFFFEF3C7),
+    Color(0xFFFCE7F3),
+    Color(0xFFF3E8FF)
+)
+
+private data class TileParticle(
+    val originRow: Int,
+    val originCol: Int,
+    val angleRad: Float,
+    val speedCells: Float,
+    val gravityCells: Float,
+    val radiusDp: Float,
+    val spinDegrees: Float,
+    val isSparkle: Boolean,
+    val color: Color
+)
+
+@Composable
+internal fun MegaCascadeGridCanvas(
+    board: WordSearchBoard,
+    poppedCells: List<GridCell>,
+    poppedTiles: List<PoppedTileInfo> = emptyList(),
+    poppedColorIndex: Int,
+    hintedCell: GridCell?,
+    dragStart: GridCell?,
+    dragEnd: GridCell?,
+    onDragUpdated: (GridCell?, GridCell?) -> Unit,
+    onDragFinished: (GridCell?, GridCell?) -> Unit
+) {
+    val tileGrid = board.tileGrid ?: return
+    val rows = board.rows
+    val cols = board.cols
+
+    val activeCells = remember(dragStart, dragEnd) {
+        if (dragStart != null && dragEnd != null) {
+            extractLine(dragStart, dragEnd).toSet()
+        } else {
+            emptySet()
+        }
+    }
+
+    val popBurstAnim = remember(board.boardId) { Animatable(1f) }
+    var activeTileParticles by remember(board.boardId) { mutableStateOf<List<TileParticle>>(emptyList()) }
+    var activePoppedSnapshot by remember(board.boardId) { mutableStateOf<List<PoppedTileInfo>>(emptyList()) }
+
+    LaunchedEffect(board.boardId, board.collapseGeneration) {
+        val cellsToBurst = if (poppedTiles.isNotEmpty()) {
+            poppedTiles
+        } else {
+            poppedCells.map { cell ->
+                PoppedTileInfo(
+                    tileId = (cell.row * 100L + cell.col),
+                    row = cell.row,
+                    col = cell.col,
+                    char = ' ',
+                    colorIndex = poppedColorIndex
+                )
+            }
+        }
+        if (board.collapseGeneration > 1L && cellsToBurst.isNotEmpty()) {
+            val baseColor = WordPillPalette[poppedColorIndex.coerceAtLeast(0) % WordPillPalette.size]
+            val perTileCount = if (cellsToBurst.size > 8) 9 else 12
+            val rng = Random(board.collapseGeneration * 131L + poppedColorIndex)
+            val generated = buildList {
+                cellsToBurst.forEach { pt ->
+                    val tileColor = WordPillPalette[pt.colorIndex.coerceAtLeast(0) % WordPillPalette.size]
+                    repeat(perTileCount) { i ->
+                        val angle = ((i.toFloat() / perTileCount) * 2f * PI.toFloat()) +
+                            (rng.nextFloat() - 0.5f) * 0.45f
+                        val tint = when (i % 4) {
+                            0 -> tileColor
+                            1 -> AmberGold
+                            2 -> Color.White
+                            else -> baseColor
+                        }
+                        add(
+                            TileParticle(
+                                originRow = pt.row,
+                                originCol = pt.col,
+                                angleRad = angle,
+                                speedCells = 0.75f + rng.nextFloat() * 1.45f,
+                                gravityCells = 1.6f + rng.nextFloat() * 1.4f,
+                                radiusDp = 2.8f + rng.nextFloat() * 3.4f,
+                                spinDegrees = (rng.nextFloat() - 0.5f) * 320f,
+                                isSparkle = i % 2 == 0,
+                                color = tint
+                            )
+                        )
+                    }
+                }
+            }
+            activePoppedSnapshot = cellsToBurst
+            activeTileParticles = generated
+            popBurstAnim.snapTo(0f)
+            popBurstAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 560, easing = LinearEasing)
+            )
+            activeTileParticles = emptyList()
+            activePoppedSnapshot = emptyList()
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(6.dp)
+            .clipToBounds()
+    ) {
+        val density = LocalDensity.current
+        val widthPx = with(density) { maxWidth.toPx() }
+        val heightPx = with(density) { maxHeight.toPx() }
+        val cellW = widthPx / cols
+        val cellH = heightPx / rows
+        val cellWDp = maxWidth / cols
+        val cellHDp = maxHeight / rows
+
+        var currentStart: GridCell? = null
+        var currentEnd: GridCell? = null
+
+        val hintPulseTransition = rememberInfiniteTransition(label = "megaHintPulse")
+        val hintPulseAlpha by hintPulseTransition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 0.85f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 620, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "megaHintAlpha"
+        )
+
+        val letterFontSize = when {
+            cols <= 8 -> 19.sp
+            cols == 9 -> 17.sp
+            cols == 10 -> 15.sp
+            cols == 11 -> 13.5.sp
+            else -> 12.5.sp
+        }
+        val tileCorner = if (cols >= 11) 6.dp else 8.dp
+        val tileMargin = if (cols >= 11) 1.5.dp else 2.dp
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(board.boardId, rows, cols, cellW, cellH) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val startCol = (down.position.x / cellW).toInt().coerceIn(0, cols - 1)
+                        val startRow = (down.position.y / cellH).toInt().coerceIn(0, rows - 1)
+                        val startCell = GridCell(startRow, startCol)
+                        currentStart = startCell
+                        currentEnd = startCell
+                        onDragUpdated(startCell, startCell)
+                        down.consume()
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull() ?: break
+                            if (event.type == PointerEventType.Release || !change.pressed) {
+                                onDragFinished(currentStart, currentEnd)
+                                currentStart = null
+                                currentEnd = null
+                                break
+                            }
+                            if (event.type == PointerEventType.Move) {
+                                val snapped = snapToEightDirections(
+                                    start = startCell,
+                                    pointerX = change.position.x,
+                                    pointerY = change.position.y,
+                                    cellW = cellW,
+                                    cellH = cellH,
+                                    rows = rows,
+                                    cols = cols
+                                )
+                                if (snapped != currentEnd) {
+                                    currentEnd = snapped
+                                    onDragUpdated(startCell, snapped)
+                                }
+                                change.consume()
+                            }
+                        }
+                    }
+                }
+        ) {
+            // Falling candy-style letter tiles keyed by unique tile ID with GPU-smooth gravity & landing bounce
+            for (r in 0 until rows) {
+                for (c in 0 until cols) {
+                    val tile = tileGrid[r][c]
+                    key(tile.id) {
+                        val animatedRow = remember {
+                            Animatable((r - tile.dropRows).toFloat())
+                        }
+                        val landingBounce = remember { Animatable(0f) }
+
+                        LaunchedEffect(r, c, board.collapseGeneration) {
+                            val dropDelta = kotlin.math.abs(r.toFloat() - animatedRow.value)
+                            if (dropDelta > 0.01f) {
+                                val popBeatDelay = if (board.collapseGeneration > 1L) 85L else 0L
+                                val waveDelay = ((c * 14L) + ((rows - 1 - r) * 8L)).coerceAtMost(130L)
+                                delay(popBeatDelay + waveDelay)
+                                animatedRow.animateTo(
+                                    targetValue = r.toFloat(),
+                                    animationSpec = spring(
+                                        dampingRatio = 0.66f,
+                                        stiffness = 315f
+                                    )
+                                )
+                                landingBounce.snapTo(0.85f)
+                                landingBounce.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.45f,
+                                        stiffness = 520f
+                                    )
+                                )
+                            }
+                        }
+
+                        val cell = GridCell(r, c)
+                        val isActive = cell in activeCells
+                        val isHinted = hintedCell == cell
+                        val tileColor = MegaTileSurfaceColors[(tile.id % MegaTileSurfaceColors.size).toInt()]
+                        val bgColor = when {
+                            isActive -> CobaltSecondary
+                            isHinted -> AmberGold.copy(alpha = 0.35f + hintPulseAlpha * 0.35f)
+                            else -> tileColor
+                        }
+                        val borderColor = when {
+                            isActive -> Color.White
+                            isHinted -> AmberGold
+                            else -> IndigoViolet.copy(alpha = 0.24f)
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(width = cellWDp, height = cellHDp)
+                                .graphicsLayer {
+                                    val bounce = landingBounce.value
+                                    translationX = c * cellW
+                                    translationY = animatedRow.value * cellH
+                                    scaleX = 1f + bounce * 0.08f
+                                    scaleY = 1f - bounce * 0.09f
+                                }
+                                .padding(tileMargin),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                color = bgColor,
+                                shape = RoundedCornerShape(tileCorner),
+                                border = BorderStroke(if (isActive || isHinted) 1.5.dp else 1.dp, borderColor),
+                                shadowElevation = if (isActive) 4.dp else 1.dp,
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = tile.char.toString(),
+                                        fontFamily = FredokaFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = letterFontSize,
+                                        color = if (isActive) Color.White else Color(0xFF131B2E)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Popped-tile ghosts, shockwaves, per-tile particle explosions & drag beam overlay
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cW = size.width / cols
+                val cH = size.height / rows
+                val minCell = minOf(cW, cH)
+
+                fun cellCenter(row: Int, col: Int): Offset {
+                    return Offset((col + 0.5f) * cW, (row + 0.5f) * cH)
+                }
+
+                if (popBurstAnim.value < 1f && activePoppedSnapshot.isNotEmpty()) {
+                    val t = popBurstAnim.value
+                    val burstColor = WordPillPalette[poppedColorIndex.coerceAtLeast(0) % WordPillPalette.size]
+
+                    // 1. Word sweep glow beam across matched tiles
+                    if (t < 0.42f && activePoppedSnapshot.size >= 2) {
+                        val beamP = t / 0.42f
+                        val beamAlpha = (1f - beamP).coerceIn(0f, 1f)
+                        val firstCell = activePoppedSnapshot.first()
+                        val lastCell = activePoppedSnapshot.last()
+                        drawLine(
+                            color = burstColor.copy(alpha = beamAlpha * 0.55f),
+                            start = cellCenter(firstCell.row, firstCell.col),
+                            end = cellCenter(lastCell.row, lastCell.col),
+                            strokeWidth = minCell * (0.78f + beamP * 0.35f),
+                            cap = StrokeCap.Round
+                        )
+                    }
+
+                    // 2. Popping ghost tiles + expanding shockwave rings per matched tile
+                    activePoppedSnapshot.forEach { popped ->
+                        val center = cellCenter(popped.row, popped.col)
+                        val tileTint = WordPillPalette[popped.colorIndex.coerceAtLeast(0) % WordPillPalette.size]
+
+                        if (t < 0.40f) {
+                            val popP = t / 0.40f
+                            val scale = if (popP < 0.35f) {
+                                1f + (popP / 0.35f) * 0.22f
+                            } else {
+                                (1.22f * (1f - (popP - 0.35f) / 0.65f)).coerceAtLeast(0.08f)
+                            }
+                            val ghostAlpha = (1f - popP).coerceIn(0f, 1f)
+                            val w = (cW - 6f) * scale
+                            val h = (cH - 6f) * scale
+                            rotate(degrees = popP * 14f, pivot = center) {
+                                drawRoundRect(
+                                    color = tileTint.copy(alpha = ghostAlpha * 0.85f),
+                                    topLeft = Offset(center.x - w / 2f, center.y - h / 2f),
+                                    size = Size(w, h),
+                                    cornerRadius = CornerRadius(10f, 10f)
+                                )
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = ghostAlpha * 0.9f),
+                                    topLeft = Offset(center.x - w / 2f, center.y - h / 2f),
+                                    size = Size(w, h),
+                                    cornerRadius = CornerRadius(10f, 10f),
+                                    style = Stroke(width = 2.5f)
+                                )
+                            }
+                        }
+
+                        if (t < 0.58f) {
+                            val ringP = t / 0.58f
+                            val ringAlpha = (1f - ringP).coerceIn(0f, 1f)
+                            drawCircle(
+                                color = tileTint.copy(alpha = ringAlpha * 0.55f),
+                                radius = minCell * (0.28f + 0.58f * ringP),
+                                center = center,
+                                style = Stroke(width = 3.5f * (1f - ringP * 0.6f))
+                            )
+                        }
+                    }
+
+                    // 3. Per-tile physics confetti & 4-point star sparkle particles
+                    val easeOut = 1f - (1f - t) * (1f - t)
+                    val particleAlpha = (1f - t * t).coerceIn(0f, 1f)
+                    val sparklePath = Path()
+
+                    activeTileParticles.forEach { particle ->
+                        val origin = cellCenter(particle.originRow, particle.originCol)
+                        val distPx = minCell * particle.speedCells * easeOut
+                        val px = origin.x + cos(particle.angleRad) * distPx
+                        val py = origin.y + sin(particle.angleRad) * distPx -
+                            (minCell * 0.28f * easeOut) +
+                            (minCell * particle.gravityCells * t * t)
+                        val rPx = particle.radiusDp.dp.toPx() * (1f - t * 0.45f)
+
+                        if (particle.isSparkle) {
+                            val outer = rPx * 1.35f
+                            val inner = rPx * 0.42f
+                            sparklePath.reset()
+                            sparklePath.moveTo(0f, -outer)
+                            sparklePath.lineTo(inner, -inner)
+                            sparklePath.lineTo(outer, 0f)
+                            sparklePath.lineTo(inner, inner)
+                            sparklePath.lineTo(0f, outer)
+                            sparklePath.lineTo(-inner, inner)
+                            sparklePath.lineTo(-outer, 0f)
+                            sparklePath.lineTo(-inner, -inner)
+                            sparklePath.close()
+
+                            rotate(degrees = particle.spinDegrees * t, pivot = Offset(px, py)) {
+                                drawCircle(
+                                    color = particle.color.copy(alpha = particleAlpha * 0.30f),
+                                    radius = outer * 1.15f,
+                                    center = Offset(px, py)
+                                )
+                                drawPath(
+                                    path = sparklePath.apply {
+                                        translate(Offset(px, py))
+                                    },
+                                    color = particle.color.copy(alpha = particleAlpha)
+                                )
+                            }
+                        } else {
+                            drawCircle(
+                                color = particle.color.copy(alpha = particleAlpha),
+                                radius = rPx,
+                                center = Offset(px, py)
+                            )
+                        }
+                    }
+                }
+
+                if (dragStart != null && dragEnd != null) {
+                    drawLine(
+                        color = CobaltSecondary.copy(alpha = 0.45f),
+                        start = cellCenter(dragStart.row, dragStart.col),
+                        end = cellCenter(dragEnd.row, dragEnd.col),
+                        strokeWidth = minCell * 0.65f,
+                        cap = StrokeCap.Round
+                    )
                 }
             }
         }

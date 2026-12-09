@@ -3,7 +3,10 @@ package com.example.engine
 import android.content.Context
 import com.example.model.GameMode
 import com.example.model.GridCell
+import com.example.model.MegaCollapseResult
+import com.example.model.MegaTile
 import com.example.model.PlacedWord
+import com.example.model.PoppedTileInfo
 import com.example.model.WordCategory
 import com.example.model.WordSearchBoard
 import com.example.model.megaWordCountForGridSize
@@ -11,6 +14,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.random.Random
 
@@ -78,6 +82,8 @@ class PuzzleEngine(context: Context? = null) {
         )
     }
 
+    private val nextTileId = AtomicLong(1L)
+
     fun generateMegaBoard(
         category: WordCategory = WordCategory.ALL,
         gridSize: Int = 12,
@@ -105,6 +111,563 @@ class PuzzleEngine(context: Context? = null) {
             rng = rng,
             challengeDate = null
         )
+    }
+
+    fun findBonusWordMatch(
+        forward: String,
+        reverse: String,
+        cells: List<GridCell>,
+        category: WordCategory,
+        availableTopics: List<WordCategory> = WordCategory.starterTopics,
+        colorIndex: Int = 0
+    ): PlacedWord? {
+        val poolTopics = availableTopics.ifEmpty { WordCategory.starterTopics }
+        val dictionary = if (category == WordCategory.ALL) {
+            poolTopics.flatMap { wordsForCategory(it) }.toSet()
+        } else {
+            wordsForCategory(category).toSet()
+        }
+        val matchedWord = when {
+            forward in dictionary -> forward
+            reverse in dictionary -> reverse
+            else -> return null
+        }
+        val ordered = if (matchedWord == forward) cells else cells.reversed()
+        return PlacedWord(
+            word = matchedWord,
+            startRow = ordered.first().row,
+            startCol = ordered.first().col,
+            endRow = ordered.last().row,
+            endCol = ordered.last().col,
+            colorIndex = colorIndex
+        )
+    }
+
+    fun collapseMegaBoard(
+        currentBoard: WordSearchBoard,
+        poppedCells: Set<GridCell>,
+        alreadyFoundWords: Set<String> = emptySet(),
+        seed: Long = System.nanoTime(),
+        availableTopics: List<WordCategory> = WordCategory.starterTopics,
+        poppedColorIndex: Int = 0
+    ): MegaCollapseResult {
+        val rows = currentBoard.rows
+        val cols = currentBoard.cols
+        val rng = Random(seed)
+        val poolTopics = availableTopics.ifEmpty { WordCategory.starterTopics }
+        val allCategoryWords = if (currentBoard.category == WordCategory.ALL) {
+            poolTopics.flatMap { wordsForCategory(it) }.distinct()
+        } else {
+            wordsForCategory(currentBoard.category)
+        }
+        val targetActiveWords = megaWordCountForGridSize(rows)
+
+        val oldTiles = currentBoard.tileGrid ?: currentBoard.grid.map { rowChars ->
+            rowChars.map { ch -> MegaTile(id = nextTileId.getAndIncrement(), char = ch, dropRows = 0) }
+        }
+
+        val poppedTiles = mutableListOf<PoppedTileInfo>()
+
+        // 1. Remove popped tiles and drop surviving tiles down via gravity (keeping tile IDs!)
+        val matrix = Array<Array<MegaTile?>>(rows) { Array(cols) { null } }
+        val emptyCountByCol = IntArray(cols)
+        for (c in 0 until cols) {
+            val surviving = mutableListOf<MegaTile>()
+            for (r in 0 until rows) {
+                val cell = GridCell(r, c)
+                val oldTile = oldTiles[r][c]
+                if (cell !in poppedCells) {
+                    surviving.add(oldTile.copy(dropRows = 0))
+                } else {
+                    poppedTiles.add(
+                        PoppedTileInfo(
+                            tileId = oldTile.id,
+                            row = r,
+                            col = c,
+                            char = oldTile.char,
+                            colorIndex = poppedColorIndex
+                        )
+                    )
+                }
+            }
+            val emptyCount = rows - surviving.size
+            emptyCountByCol[c] = emptyCount
+            for (i in surviving.indices) {
+                matrix[emptyCount + i][c] = surviving[i]
+            }
+        }
+
+        // 2. Scan which words still exist intact in the surviving tiles
+        val survivingWords = scanWordsInTileMatrix(matrix, rows, cols, allCategoryWords)
+        val activeWordsList = survivingWords.toMutableList()
+        val activeNames = activeWordsList.map { it.word }.toMutableSet()
+
+        // 3. Place new words into the newly emptied top slots (never mutating surviving tiles!)
+        val prioritizedPool = (
+            allCategoryWords.filter { it !in activeNames && it !in alreadyFoundWords }.shuffled(rng) +
+                allCategoryWords.filter { it !in activeNames && it in alreadyFoundWords }.shuffled(rng)
+            ).filter { it.length in 3..minOf(rows, cols) }
+
+        val charOverlay = Array(rows) { r ->
+            CharArray(cols) { c -> matrix[r][c]?.char ?: EMPTY }
+        }
+
+        for (word in prioritizedPool) {
+            if (activeWordsList.size >= targetActiveWords) break
+            val placed = tryPlaceWordIntoEmptySlots(
+                word = word,
+                charGrid = charOverlay,
+                isLocked = { r, c -> matrix[r][c] != null },
+                rows = rows,
+                cols = cols,
+                rng = rng,
+                colorIndex = activeWordsList.size
+            )
+            if (placed != null) {
+                commitWord(placed, charOverlay)
+                activeWordsList.add(placed)
+                activeNames.add(placed.word)
+            }
+        }
+
+        // 4. Fill remaining empty top slots with new falling MegaTiles
+        for (c in 0 until cols) {
+            val dropDist = emptyCountByCol[c].coerceAtLeast(1)
+            for (r in 0 until rows) {
+                if (matrix[r][c] == null) {
+                    val ch = if (charOverlay[r][c] != EMPTY) {
+                        charOverlay[r][c]
+                    } else {
+                        WEIGHTED_ALPHABET[rng.nextInt(WEIGHTED_ALPHABET.length)]
+                    }
+                    matrix[r][c] = MegaTile(
+                        id = nextTileId.getAndIncrement(),
+                        char = ch,
+                        dropRows = dropDist
+                    )
+                }
+            }
+        }
+
+        // 5. Re-scan full board so chip list & hint coordinates stay 100% accurate
+        val allFoundOnNewBoard = scanWordsInTileMatrix(matrix, rows, cols, allCategoryWords)
+        if (allFoundOnNewBoard.size < 3) {
+            // Automatic Candy-Crush-style Cascade Reshuffle so the player never hits a dead board
+            val reshuffled = generateMegaBoard(
+                category = currentBoard.category,
+                gridSize = rows,
+                targetWordCount = targetActiveWords,
+                seed = seed xor 0x5EEDL,
+                availableTopics = poolTopics
+            ).copy(
+                boardId = currentBoard.boardId,
+                collapseGeneration = currentBoard.collapseGeneration + 1L
+            )
+            return MegaCollapseResult(
+                board = reshuffled,
+                poppedCells = poppedCells.toList(),
+                poppedTiles = poppedTiles,
+                didReshuffle = true
+            )
+        }
+
+        val orderedWords = (
+            allFoundOnNewBoard.filter { it.word !in alreadyFoundWords } +
+                allFoundOnNewBoard.filter { it.word in alreadyFoundWords }
+            ).take(targetActiveWords)
+            .mapIndexed { idx, placed -> placed.copy(colorIndex = idx) }
+            .sortedBy { it.word }
+
+        val updatedTileGrid = matrix.map { rowArr -> rowArr.map { it!! } }
+        val updatedCharGrid = updatedTileGrid.map { rowTiles -> rowTiles.map { it.char } }
+        val nextBoard = currentBoard.copy(
+            grid = updatedCharGrid,
+            placedWords = orderedWords,
+            tileGrid = updatedTileGrid,
+            collapseGeneration = currentBoard.collapseGeneration + 1L
+        )
+        return MegaCollapseResult(
+            board = nextBoard,
+            poppedCells = poppedCells.toList(),
+            poppedTiles = poppedTiles,
+            didReshuffle = false
+        )
+    }
+
+    fun collapseLevelBoard(
+        currentBoard: WordSearchBoard,
+        matchedWord: PlacedWord,
+        alreadyFoundWords: List<PlacedWord>,
+        seed: Long = System.nanoTime(),
+        availableTopics: List<WordCategory> = WordCategory.starterTopics
+    ): MegaCollapseResult {
+        val rows = currentBoard.rows
+        val cols = currentBoard.cols
+        val rng = Random(seed)
+        val poppedCells = matchedWord.cells().toSet()
+
+        val oldTiles = currentBoard.tileGrid ?: currentBoard.grid.map { rowChars ->
+            rowChars.map { ch -> MegaTile(id = nextTileId.getAndIncrement(), char = ch, dropRows = 0) }
+        }
+        val poppedTiles = mutableListOf<PoppedTileInfo>()
+
+        // 1. Pop matched cells and drop surviving tiles downward via gravity
+        val matrix = Array<Array<MegaTile?>>(rows) { Array(cols) { null } }
+        val emptyCountByCol = IntArray(cols)
+        for (c in 0 until cols) {
+            val surviving = mutableListOf<MegaTile>()
+            for (r in 0 until rows) {
+                val cell = GridCell(r, c)
+                val oldTile = oldTiles[r][c]
+                if (cell !in poppedCells) {
+                    surviving.add(oldTile.copy(dropRows = 0))
+                } else {
+                    poppedTiles.add(
+                        PoppedTileInfo(
+                            tileId = oldTile.id,
+                            row = r,
+                            col = c,
+                            char = oldTile.char,
+                            colorIndex = matchedWord.colorIndex
+                        )
+                    )
+                }
+            }
+            val emptyCount = rows - surviving.size
+            emptyCountByCol[c] = emptyCount
+            for (i in surviving.indices) {
+                matrix[emptyCount + i][c] = surviving[i]
+            }
+        }
+
+        val foundByName = alreadyFoundWords.associateBy { it.word }
+        val remainingTargets = currentBoard.placedWords.filter { it.word !in foundByName }
+
+        if (remainingTargets.isEmpty()) {
+            for (c in 0 until cols) {
+                val dropDist = emptyCountByCol[c].coerceAtLeast(1)
+                for (r in 0 until rows) {
+                    if (matrix[r][c] == null) {
+                        matrix[r][c] = MegaTile(
+                            id = nextTileId.getAndIncrement(),
+                            char = WEIGHTED_ALPHABET[rng.nextInt(WEIGHTED_ALPHABET.length)],
+                            dropRows = dropDist
+                        )
+                    }
+                }
+            }
+            val updatedTileGrid = matrix.map { rowArr -> rowArr.map { it!! } }
+            val updatedCharGrid = updatedTileGrid.map { rowTiles -> rowTiles.map { it.char } }
+            val nextBoard = currentBoard.copy(
+                grid = updatedCharGrid,
+                tileGrid = updatedTileGrid,
+                collapseGeneration = currentBoard.collapseGeneration + 1L
+            )
+            return MegaCollapseResult(
+                board = nextBoard,
+                poppedCells = poppedCells.toList(),
+                poppedTiles = poppedTiles,
+                didReshuffle = false
+            )
+        }
+
+        // 2. Re-locate remaining target words that survived gravity intact
+        val survivingWords = scanWordsInTileMatrix(
+            matrix = matrix,
+            rows = rows,
+            cols = cols,
+            candidateWords = remainingTargets.map { it.word }
+        )
+        val resolvedRemaining = LinkedHashMap<String, PlacedWord>()
+        val protectedCells = mutableSetOf<GridCell>()
+        for (placed in survivingWords) {
+            val originalColor = remainingTargets.firstOrNull { it.word == placed.word }?.colorIndex ?: placed.colorIndex
+            val withColor = placed.copy(colorIndex = originalColor)
+            resolvedRemaining[placed.word] = withColor
+            protectedCells.addAll(withColor.cells())
+        }
+
+        // 3. Repair any remaining target words that were broken by overlapping popped tiles
+        val brokenTargets = remainingTargets.filter { it.word !in resolvedRemaining }
+        if (brokenTargets.isNotEmpty()) {
+            val charOverlay = Array(rows) { r ->
+                CharArray(cols) { c -> matrix[r][c]?.char ?: EMPTY }
+            }
+            val poolTopics = availableTopics.ifEmpty { WordCategory.starterTopics }
+            val fallbackPool = (
+                if (currentBoard.category == WordCategory.ALL) {
+                    poolTopics.flatMap { wordsForCategory(it) }.distinct()
+                } else {
+                    wordsForCategory(currentBoard.category)
+                }
+                ).filter { it !in foundByName && it !in resolvedRemaining && it.length in 3..minOf(rows, cols) }
+                .shuffled(rng)
+
+            for (broken in brokenTargets) {
+                val placedInEmpty = tryPlaceWordIntoEmptySlots(
+                    word = broken.word,
+                    charGrid = charOverlay,
+                    isLocked = { r, c -> matrix[r][c] != null },
+                    rows = rows,
+                    cols = cols,
+                    rng = rng,
+                    colorIndex = broken.colorIndex
+                )
+                val placedWord = placedInEmpty ?: tryPlaceWordAvoidingProtected(
+                    word = broken.word,
+                    charGrid = charOverlay,
+                    protectedCells = protectedCells,
+                    rows = rows,
+                    cols = cols,
+                    rng = rng,
+                    colorIndex = broken.colorIndex
+                )
+                if (placedWord != null) {
+                    commitWordToMatrixAndOverlay(placedWord, charOverlay, matrix, emptyCountByCol)
+                    resolvedRemaining[placedWord.word] = placedWord
+                    protectedCells.addAll(placedWord.cells())
+                } else {
+                    // Replace only if the exact word could not geometrically fit around intact targets
+                    var replacementPlaced: PlacedWord? = null
+                    for (candidate in fallbackPool) {
+                        if (candidate in resolvedRemaining || candidate in foundByName) continue
+                        val candidateFit = tryPlaceWordIntoEmptySlots(
+                            word = candidate,
+                            charGrid = charOverlay,
+                            isLocked = { r, c -> matrix[r][c] != null },
+                            rows = rows,
+                            cols = cols,
+                            rng = rng,
+                            colorIndex = broken.colorIndex
+                        ) ?: tryPlaceWordAvoidingProtected(
+                            word = candidate,
+                            charGrid = charOverlay,
+                            protectedCells = protectedCells,
+                            rows = rows,
+                            cols = cols,
+                            rng = rng,
+                            colorIndex = broken.colorIndex
+                        )
+                        if (candidateFit != null) {
+                            replacementPlaced = candidateFit
+                            break
+                        }
+                    }
+                    if (replacementPlaced != null) {
+                        commitWordToMatrixAndOverlay(replacementPlaced, charOverlay, matrix, emptyCountByCol)
+                        resolvedRemaining[replacementPlaced.word] = replacementPlaced
+                        protectedCells.addAll(replacementPlaced.cells())
+                    }
+                }
+            }
+        }
+
+        // 4. Fill any remaining empty top slots with falling MegaTiles
+        for (c in 0 until cols) {
+            val dropDist = emptyCountByCol[c].coerceAtLeast(1)
+            for (r in 0 until rows) {
+                if (matrix[r][c] == null) {
+                    matrix[r][c] = MegaTile(
+                        id = nextTileId.getAndIncrement(),
+                        char = WEIGHTED_ALPHABET[rng.nextInt(WEIGHTED_ALPHABET.length)],
+                        dropRows = dropDist
+                    )
+                }
+            }
+        }
+
+        val updatedTileGrid = matrix.map { rowArr -> rowArr.map { it!! } }
+        val updatedCharGrid = updatedTileGrid.map { rowTiles -> rowTiles.map { it.char } }
+        val finalPlacedWords = (alreadyFoundWords + resolvedRemaining.values).sortedBy { it.word }
+        val nextBoard = currentBoard.copy(
+            grid = updatedCharGrid,
+            placedWords = finalPlacedWords,
+            tileGrid = updatedTileGrid,
+            collapseGeneration = currentBoard.collapseGeneration + 1L
+        )
+        return MegaCollapseResult(
+            board = nextBoard,
+            poppedCells = poppedCells.toList(),
+            poppedTiles = poppedTiles,
+            didReshuffle = false
+        )
+    }
+
+    private fun tryPlaceWordAvoidingProtected(
+        word: String,
+        charGrid: Array<CharArray>,
+        protectedCells: Set<GridCell>,
+        rows: Int,
+        cols: Int,
+        rng: Random,
+        colorIndex: Int
+    ): PlacedWord? {
+        val dirs = DIRECTIONS.shuffled(rng)
+        val positions = buildList {
+            for (r in 0 until rows) {
+                for (c in 0 until cols) {
+                    add(r to c)
+                }
+            }
+        }.shuffled(rng)
+
+        var fallback: PlacedWord? = null
+        for ((dr, dc) in dirs) {
+            for ((startR, startC) in positions) {
+                val endR = startR + dr * (word.length - 1)
+                val endC = startC + dc * (word.length - 1)
+                if (endR !in 0 until rows || endC !in 0 until cols) continue
+
+                var valid = true
+                var emptyOrMatchCount = 0
+                for (i in word.indices) {
+                    val rr = startR + dr * i
+                    val cc = startC + dc * i
+                    val existing = charGrid[rr][cc]
+                    val cell = GridCell(rr, cc)
+                    if (cell in protectedCells && existing != word[i]) {
+                        valid = false
+                        break
+                    }
+                    if (existing == EMPTY || existing == word[i]) {
+                        emptyOrMatchCount++
+                    }
+                }
+                if (valid) {
+                    val candidate = PlacedWord(word, startR, startC, endR, endC, colorIndex)
+                    if (emptyOrMatchCount == word.length) {
+                        return candidate
+                    }
+                    if (fallback == null) {
+                        fallback = candidate
+                    }
+                }
+            }
+        }
+        return fallback
+    }
+
+    private fun commitWordToMatrixAndOverlay(
+        placed: PlacedWord,
+        charOverlay: Array<CharArray>,
+        matrix: Array<Array<MegaTile?>>,
+        emptyCountByCol: IntArray
+    ) {
+        val dr = placed.endRow.compareTo(placed.startRow)
+        val dc = placed.endCol.compareTo(placed.startCol)
+        for (i in placed.word.indices) {
+            val rr = placed.startRow + dr * i
+            val cc = placed.startCol + dc * i
+            val ch = placed.word[i]
+            charOverlay[rr][cc] = ch
+            val existingTile = matrix[rr][cc]
+            if (existingTile == null) {
+                matrix[rr][cc] = MegaTile(
+                    id = nextTileId.getAndIncrement(),
+                    char = ch,
+                    dropRows = emptyCountByCol[cc].coerceAtLeast(1)
+                )
+            } else if (existingTile.char != ch) {
+                matrix[rr][cc] = MegaTile(
+                    id = nextTileId.getAndIncrement(),
+                    char = ch,
+                    dropRows = 1
+                )
+            }
+        }
+    }
+
+    private fun tryPlaceWordIntoEmptySlots(
+        word: String,
+        charGrid: Array<CharArray>,
+        isLocked: (Int, Int) -> Boolean,
+        rows: Int,
+        cols: Int,
+        rng: Random,
+        colorIndex: Int
+    ): PlacedWord? {
+        val dirs = DIRECTIONS.shuffled(rng)
+        val positions = buildList {
+            for (r in 0 until rows) {
+                for (c in 0 until cols) {
+                    if (!isLocked(r, c) || charGrid[r][c] == word[0]) {
+                        add(r to c)
+                    }
+                }
+            }
+        }.shuffled(rng)
+
+        for ((dr, dc) in dirs) {
+            for ((startR, startC) in positions) {
+                val endR = startR + dr * (word.length - 1)
+                val endC = startC + dc * (word.length - 1)
+                if (endR !in 0 until rows || endC !in 0 until cols) continue
+
+                var valid = true
+                var usesEmptySlot = false
+                for (i in word.indices) {
+                    val rr = startR + dr * i
+                    val cc = startC + dc * i
+                    val existing = charGrid[rr][cc]
+                    if (existing != EMPTY && existing != word[i]) {
+                        valid = false
+                        break
+                    }
+                    if (!isLocked(rr, cc) && existing == EMPTY) {
+                        usesEmptySlot = true
+                    }
+                }
+                if (valid && usesEmptySlot) {
+                    return PlacedWord(word, startR, startC, endR, endC, colorIndex)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun scanWordsInTileMatrix(
+        matrix: Array<Array<MegaTile?>>,
+        rows: Int,
+        cols: Int,
+        candidateWords: List<String>
+    ): List<PlacedWord> {
+        val wordSet = candidateWords
+            .map { it.trim().uppercase(Locale.US) }
+            .filter { it.length in 3..minOf(rows, cols) }
+            .toSet()
+        if (wordSet.isEmpty()) return emptyList()
+        val maxLen = wordSet.maxOf { it.length }
+        val found = LinkedHashMap<String, PlacedWord>()
+
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                if (matrix[r][c] == null) continue
+                for ((dr, dc) in DIRECTIONS) {
+                    val sb = StringBuilder()
+                    for (step in 0 until maxLen) {
+                        val nr = r + dr * step
+                        val nc = c + dc * step
+                        if (nr !in 0 until rows || nc !in 0 until cols) break
+                        val tile = matrix[nr][nc] ?: break
+                        sb.append(tile.char)
+                        if (step >= 2) {
+                            val candidate = sb.toString()
+                            if (candidate in wordSet && candidate !in found) {
+                                found[candidate] = PlacedWord(
+                                    word = candidate,
+                                    startRow = r,
+                                    startCol = c,
+                                    endRow = nr,
+                                    endCol = nc,
+                                    colorIndex = found.size
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return found.values.toList()
     }
 
     fun generateDailyBoard(dateString: String = todayDateString()): WordSearchBoard {
@@ -190,15 +753,27 @@ class PuzzleEngine(context: Context? = null) {
             }
         }
 
+        val charGrid = grid.map { row -> row.toList() }
+        val tileGrid = charGrid.map { rowChars ->
+            rowChars.map { ch ->
+                MegaTile(
+                    id = nextTileId.getAndIncrement(),
+                    char = ch,
+                    dropRows = rows
+                )
+            }
+        }
         return WordSearchBoard(
             boardId = UUID.randomUUID().toString(),
             themeName = themeName,
             category = category,
             rows = rows,
             cols = cols,
-            grid = grid.map { row -> row.toList() },
+            grid = charGrid,
             placedWords = placedWords.sortedBy { it.word },
-            challengeDate = challengeDate
+            challengeDate = challengeDate,
+            tileGrid = tileGrid,
+            collapseGeneration = 1L
         )
     }
 

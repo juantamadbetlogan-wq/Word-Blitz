@@ -23,6 +23,7 @@ import com.example.model.MEGA_MIN_DURATION_MINUTES
 import com.example.model.MEGA_MIN_DURATION_SECONDS
 import com.example.model.MegaCategoryRecord
 import com.example.model.PlacedWord
+import com.example.model.PoppedTileInfo
 import com.example.model.UiState
 import com.example.model.UserProfile
 import com.example.model.WordCategory
@@ -107,6 +108,12 @@ data class GameSessionState(
     val lastPraiseText: String? = null,
     val lastPointsDelta: Int = 0,
     val coinsEarnedInSession: Int = 0,
+    val megaPoppedCells: List<GridCell> = emptyList(),
+    val poppedTiles: List<PoppedTileInfo> = emptyList(),
+    val megaPoppedColorIndex: Int = 0,
+    val megaFoundWordHistory: Set<String> = emptySet(),
+    val megaReshuffledLastMove: Boolean = false,
+    val isBoardClearing: Boolean = false,
     val challengeInfo: ChallengeSessionInfo? = null
 ) {
     val foundWordNames: Set<String>
@@ -304,6 +311,7 @@ class WordRushViewModel(
     val syncMessage: StateFlow<String?> = _syncMessage.asStateFlow()
 
     private var timerJob: Job? = null
+    private var boardTransitionJob: Job? = null
     private val notifiedChallengeIds = mutableSetOf<String>()
     private var lastBroadcastedCategoryHighScore: Int = 0
     private var lastBroadcastedMegaWords: Int = 0
@@ -508,6 +516,7 @@ class WordRushViewModel(
 
     fun startNewGame(mode: GameMode, category: WordCategory = _selectedCategory.value) {
         timerJob?.cancel()
+        boardTransitionJob?.cancel()
         lastBroadcastedCategoryHighScore = 0
         lastBroadcastedMegaWords = 0
         val effectiveCategory = when {
@@ -554,6 +563,7 @@ class WordRushViewModel(
         }
         val effectiveCategory = if (isCategoryUnlocked(category)) category else WordCategory.ALL
         timerJob?.cancel()
+        boardTransitionJob?.cancel()
         lastBroadcastedCategoryHighScore = 0
         lastBroadcastedMegaWords = 0
         val challengeMode = if (mode == GameMode.TIME_KILLER_2M) GameMode.TIME_KILLER_2M else GameMode.TIME_KILLER_45S
@@ -591,6 +601,7 @@ class WordRushViewModel(
         val uid = currentUserId ?: return
         if (challenge.id.isBlank() || challenge.opponentId != uid) return
         timerJob?.cancel()
+        boardTransitionJob?.cancel()
         lastBroadcastedCategoryHighScore = 0
         lastBroadcastedMegaWords = 0
 
@@ -708,7 +719,7 @@ class WordRushViewModel(
                 delay(1000L)
                 val current = _activeSession.value ?: break
                 if (current.isFinished) break
-                if (current.isPausedForAd) continue
+                if (current.isPausedForAd || current.isBoardClearing) continue
 
                 if (current.isUntimed) {
                     _activeSession.update { state ->
@@ -790,7 +801,7 @@ class WordRushViewModel(
 
     fun submitSelection(start: GridCell, end: GridCell) {
         val current = _activeSession.value ?: return
-        if (current.isFinished || current.isPausedForAd) return
+        if (current.isFinished || current.isPausedForAd || current.isBoardClearing) return
 
         val cells = puzzleEngine.extractLineCells(start, end)
         if (cells.size < 3) return
@@ -799,6 +810,116 @@ class WordRushViewModel(
             current.board.grid.getOrNull(c.row)?.getOrNull(c.col)
         }.joinToString("")
         val reverse = forward.reversed()
+
+        if (current.mode == GameMode.MEGA_GRID) {
+            val statsSnapshot = localStats.value
+            val availableTopics = WordCategory.unlockedTopics(
+                challengesCount = statsSnapshot.challengesCount,
+                unlockedCategoryIds = statsSnapshot.unlockedCategories
+            )
+            val matched = current.board.placedWords.firstOrNull { placed ->
+                placed.word == forward || placed.word == reverse
+            } ?: puzzleEngine.findBonusWordMatch(
+                forward = forward,
+                reverse = reverse,
+                cells = cells,
+                category = current.category,
+                availableTopics = availableTopics,
+                colorIndex = current.comboStreak
+            )
+
+            if (matched == null) {
+                soundEffects.playInvalidSwipe()
+                val mistakePhrase = voiceCoach?.speakMistake() ?: "Not quite!"
+                _activeSession.update {
+                    it?.copy(
+                        comboStreak = 0,
+                        megaPoppedCells = emptyList(),
+                        megaReshuffledLastMove = false,
+                        feedbackText = "$mistakePhrase ($forward)",
+                        isFeedbackPositive = false,
+                        effectEventId = it.effectEventId + 1L,
+                        lastEffectKind = GameplayEffectKind.MISTAKE,
+                        lastPraiseText = mistakePhrase,
+                        lastPointsDelta = 0
+                    )
+                }
+                return
+            }
+
+            val nextStreak = current.comboStreak + 1
+            val points = puzzleEngine.scoreForWord(matched.word, nextStreak)
+            val nextScore = current.score + points
+            val nextWordsFoundInRun = current.totalWordsFoundInRun + 1
+            val updatedHistory = current.megaFoundWordHistory + matched.word
+            val milestoneCoins = if (nextWordsFoundInRun % 5 == 0) 10 else 0
+            val waveCleared = nextWordsFoundInRun % 10 == 0
+            val streakSuffix = if (nextStreak >= 2) " • ${nextStreak}x Streak!" else ""
+
+            if (milestoneCoins > 0) {
+                viewModelScope.launch {
+                    localGameStore.addCoins(milestoneCoins)
+                }
+            }
+
+            val collapseResult = puzzleEngine.collapseMegaBoard(
+                currentBoard = current.board,
+                poppedCells = matched.cells().toSet(),
+                alreadyFoundWords = updatedHistory,
+                availableTopics = availableTopics,
+                poppedColorIndex = matched.colorIndex
+            )
+
+            if (collapseResult.didReshuffle) {
+                soundEffects.playBoardCleared()
+            } else {
+                soundEffects.playWordFound(nextStreak)
+            }
+            val praise = if (collapseResult.didReshuffle) {
+                "Cascade Shuffle!"
+            } else {
+                voiceCoach?.speakWordFound(matched.word, nextStreak)
+                    ?: defaultPraiseForWord(matched.word, nextStreak)
+            }
+
+            _activeSession.update {
+                it?.copy(
+                    board = collapseResult.board,
+                    foundWords = emptyList(),
+                    hintedCell = null,
+                    boardsCleared = if (waveCleared) it.boardsCleared + 1 else it.boardsCleared,
+                    totalWordsFoundInRun = nextWordsFoundInRun,
+                    totalWordsInRun = maxOf(it.totalWordsInRun, nextWordsFoundInRun + collapseResult.board.placedWords.size),
+                    score = nextScore,
+                    comboStreak = nextStreak,
+                    megaPoppedCells = collapseResult.poppedCells,
+                    poppedTiles = collapseResult.poppedTiles,
+                    megaPoppedColorIndex = matched.colorIndex,
+                    megaFoundWordHistory = updatedHistory,
+                    megaReshuffledLastMove = collapseResult.didReshuffle,
+                    feedbackText = if (collapseResult.didReshuffle) {
+                        "+$points pts for ${matched.word} • Cascade Shuffle!"
+                    } else {
+                        "+$points pts for ${matched.word}$streakSuffix"
+                    },
+                    isFeedbackPositive = true,
+                    effectEventId = it.effectEventId + 1L,
+                    lastEffectKind = if (collapseResult.didReshuffle) {
+                        GameplayEffectKind.BOARD_CLEARED
+                    } else if (nextStreak >= 2) {
+                        GameplayEffectKind.COMBO_STREAK
+                    } else {
+                        GameplayEffectKind.WORD_FOUND
+                    },
+                    lastPraiseText = praise,
+                    lastPointsDelta = points,
+                    coinsEarnedInSession = it.coinsEarnedInSession + milestoneCoins
+                )
+            }
+            checkAndBroadcastCategoryRecord(current.category, nextScore, nextWordsFoundInRun)
+            checkMegaRecordLive(current.category, nextWordsFoundInRun, nextScore)
+            return
+        }
 
         val alreadyFoundNames = current.foundWordNames
         val matched = current.board.placedWords.firstOrNull { placed ->
@@ -836,6 +957,24 @@ class WordRushViewModel(
         val clearedBoard = updatedFound.size >= current.board.placedWords.size
         val streakSuffix = if (nextStreak >= 2) " • ${nextStreak}x Streak!" else ""
 
+        val statsSnapshot = localStats.value
+        val availableTopics = WordCategory.unlockedTopics(
+            challengesCount = statsSnapshot.challengesCount,
+            unlockedCategoryIds = statsSnapshot.unlockedCategories
+        )
+        val collapseSeed = if (current.challengeInfo != null) {
+            current.board.boardId.hashCode().toLong() * 31L + current.board.collapseGeneration + 7L
+        } else {
+            System.nanoTime()
+        }
+        val collapseResult = puzzleEngine.collapseLevelBoard(
+            currentBoard = current.board,
+            matchedWord = matched,
+            alreadyFoundWords = updatedFound,
+            seed = collapseSeed,
+            availableTopics = availableTopics
+        )
+
         if (clearedBoard) {
             soundEffects.playBoardCleared()
             val clearPhrase = voiceCoach?.speakBoardCleared() ?: "Level Cleared!"
@@ -846,14 +985,21 @@ class WordRushViewModel(
             }
 
             if (current.mode == GameMode.DAILY_CHALLENGE) {
+                val dailyTimeBonus = current.remainingSeconds * 4
+                timerJob?.cancel()
                 _activeSession.update {
                     it?.copy(
+                        board = collapseResult.board,
                         foundWords = updatedFound,
                         hintedCell = null,
                         boardsCleared = it.boardsCleared + 1,
                         totalWordsFoundInRun = nextWordsFoundInRun,
                         score = nextScore,
                         comboStreak = nextStreak,
+                        megaPoppedCells = collapseResult.poppedCells,
+                        poppedTiles = collapseResult.poppedTiles,
+                        megaPoppedColorIndex = matched.colorIndex,
+                        isBoardClearing = true,
                         feedbackText = "+$points pts & +$clearCoins coins!",
                         isFeedbackPositive = true,
                         effectEventId = it.effectEventId + 1L,
@@ -864,34 +1010,29 @@ class WordRushViewModel(
                     )
                 }
                 checkAndBroadcastCategoryRecord(current.category, nextScore, nextWordsFoundInRun)
-                timerJob?.cancel()
-                finishRound(timeBonus = current.remainingSeconds * 4)
-                _levelClearedAdSignal.value = _levelClearedAdSignal.value + 1L
+                boardTransitionJob?.cancel()
+                boardTransitionJob = viewModelScope.launch {
+                    delay(BOARD_CLEAR_CELEBRATION_MS)
+                    finishRound(timeBonus = dailyTimeBonus)
+                    _levelClearedAdSignal.value = _levelClearedAdSignal.value + 1L
+                }
             } else {
                 val clearBonus = 150
                 val updatedScore = nextScore + clearBonus
                 val nextLevel = current.levelNumber + 1
                 val nextBoardsCleared = current.boardsCleared + 1
-                val nextBoard = createBoard(
-                    mode = current.mode,
-                    category = current.category,
-                    levelNumber = nextLevel,
-                    challengeInfo = current.challengeInfo,
-                    boardIndex = nextBoardsCleared,
-                    durationSeconds = current.totalSeconds
-                )
                 _activeSession.update {
                     it?.copy(
-                        board = nextBoard,
-                        foundWords = emptyList(),
+                        board = collapseResult.board,
+                        foundWords = updatedFound,
                         hintedCell = null,
-                        levelNumber = nextLevel,
-                        boardsCleared = nextBoardsCleared,
                         totalWordsFoundInRun = nextWordsFoundInRun,
-                        totalWordsInRun = it.totalWordsInRun + nextBoard.placedWords.size,
                         score = updatedScore,
                         comboStreak = nextStreak,
-                        isPausedForAd = true,
+                        megaPoppedCells = collapseResult.poppedCells,
+                        poppedTiles = collapseResult.poppedTiles,
+                        megaPoppedColorIndex = matched.colorIndex,
+                        isBoardClearing = true,
                         feedbackText = "Level ${current.levelNumber} cleared! +$clearBonus pts • +$clearCoins coins",
                         isFeedbackPositive = true,
                         effectEventId = it.effectEventId + 1L,
@@ -902,10 +1043,35 @@ class WordRushViewModel(
                     )
                 }
                 checkAndBroadcastCategoryRecord(current.category, updatedScore, nextWordsFoundInRun)
-                if (current.mode == GameMode.MEGA_GRID) {
-                    checkMegaRecordLive(current.category, nextWordsFoundInRun, updatedScore)
+                boardTransitionJob?.cancel()
+                boardTransitionJob = viewModelScope.launch {
+                    delay(BOARD_CLEAR_CELEBRATION_MS)
+                    val latest = _activeSession.value ?: return@launch
+                    if (latest.isFinished) return@launch
+                    val nextBoard = createBoard(
+                        mode = latest.mode,
+                        category = latest.category,
+                        levelNumber = nextLevel,
+                        challengeInfo = latest.challengeInfo,
+                        boardIndex = nextBoardsCleared,
+                        durationSeconds = latest.totalSeconds
+                    )
+                    _activeSession.update { state ->
+                        state?.copy(
+                            board = nextBoard,
+                            foundWords = emptyList(),
+                            hintedCell = null,
+                            megaPoppedCells = emptyList(),
+                            poppedTiles = emptyList(),
+                            isBoardClearing = false,
+                            levelNumber = nextLevel,
+                            boardsCleared = nextBoardsCleared,
+                            totalWordsInRun = state.totalWordsInRun + nextBoard.placedWords.size,
+                            isPausedForAd = true
+                        )
+                    }
+                    _levelClearedAdSignal.value = _levelClearedAdSignal.value + 1L
                 }
-                _levelClearedAdSignal.value = _levelClearedAdSignal.value + 1L
             }
         } else {
             soundEffects.playWordFound(nextStreak)
@@ -913,11 +1079,15 @@ class WordRushViewModel(
                 ?: defaultPraiseForWord(matched.word, nextStreak)
             _activeSession.update {
                 it?.copy(
+                    board = collapseResult.board,
                     foundWords = updatedFound,
                     hintedCell = null,
                     totalWordsFoundInRun = nextWordsFoundInRun,
                     score = nextScore,
                     comboStreak = nextStreak,
+                    megaPoppedCells = collapseResult.poppedCells,
+                    poppedTiles = collapseResult.poppedTiles,
+                    megaPoppedColorIndex = matched.colorIndex,
                     feedbackText = "+$points pts for ${matched.word}$streakSuffix",
                     isFeedbackPositive = true,
                     effectEventId = it.effectEventId + 1L,
@@ -927,9 +1097,6 @@ class WordRushViewModel(
                 )
             }
             checkAndBroadcastCategoryRecord(current.category, nextScore, nextWordsFoundInRun)
-            if (current.mode == GameMode.MEGA_GRID) {
-                checkMegaRecordLive(current.category, nextWordsFoundInRun, nextScore)
-            }
         }
     }
 
@@ -1069,6 +1236,7 @@ class WordRushViewModel(
 
     fun finishRoundEarly() {
         timerJob?.cancel()
+        boardTransitionJob?.cancel()
         finishRound(timeBonus = 0)
     }
 
@@ -1122,6 +1290,7 @@ class WordRushViewModel(
             score = finalScore,
             timeBonusAwarded = timeBonus,
             isPausedForAd = false,
+            isBoardClearing = false,
             isFinished = true,
             hintedCell = null,
             isNewPersonalBest = isNewBest,
@@ -1247,6 +1416,7 @@ class WordRushViewModel(
 
     fun dismissSession() {
         timerJob?.cancel()
+        boardTransitionJob?.cancel()
         _activeSession.value = null
     }
 
@@ -1315,6 +1485,7 @@ class WordRushViewModel(
     override fun onCleared() {
         super.onCleared()
         timerJob?.cancel()
+        boardTransitionJob?.cancel()
         soundEffects.release()
         voiceCoach?.release()
         backgroundMusicPlayer?.release()
@@ -1323,5 +1494,6 @@ class WordRushViewModel(
     private companion object {
         const val TAG = "WordRushVM"
         const val STOP_TIMEOUT_MILLIS = 5000L
+        const val BOARD_CLEAR_CELEBRATION_MS = 560L
     }
 }

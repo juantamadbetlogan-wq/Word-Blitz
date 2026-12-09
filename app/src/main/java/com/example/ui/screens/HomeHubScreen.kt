@@ -1528,7 +1528,7 @@ private fun MegaGridModeCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "$gridLabel grid • Up to ${gridSpec.targetWordCount} words",
+                            text = "$gridLabel collapsing tiles • ${gridSpec.targetWordCount} active words",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
