@@ -115,6 +115,23 @@ class VoiceCoach(context: Context) {
         speak("New high score! You're number one!")
     }
 
+    fun speakFeverRush(): String {
+        val phrase = "Fever rush! Triple points!"
+        speak(phrase)
+        return phrase
+    }
+
+    fun speakPowerTile(label: String): String {
+        speak(label)
+        return label
+    }
+
+    fun speakLuckyWord(): String {
+        val phrase = "Lucky crown bonus!"
+        speak(phrase)
+        return phrase
+    }
+
     fun speakMistake(): String {
         val phrase = mistakePhrases.random()
         val now = System.currentTimeMillis()

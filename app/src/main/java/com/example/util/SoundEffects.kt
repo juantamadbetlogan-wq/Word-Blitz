@@ -81,6 +81,38 @@ class SoundEffects {
         playSequence(listOf(ToneStep(880.0, 35, 0.16)))
     }
 
+    fun playPowerTileTriggered(isBlast: Boolean) {
+        if (!isEnabled) return
+        val steps = if (isBlast) {
+            listOf(
+                ToneStep(240.0, 55, 0.32),
+                ToneStep(523.25, 65, 0.30),
+                ToneStep(783.99, 75, 0.30),
+                ToneStep(1174.66, 140, 0.32)
+            )
+        } else {
+            listOf(
+                ToneStep(659.25, 60, 0.28),
+                ToneStep(987.77, 70, 0.30),
+                ToneStep(1318.51, 130, 0.30)
+            )
+        }
+        playSequence(steps)
+    }
+
+    fun playFeverActivated() {
+        if (!isEnabled) return
+        playSequence(
+            listOf(
+                ToneStep(523.25, 55, 0.28),
+                ToneStep(659.25, 55, 0.28),
+                ToneStep(783.99, 55, 0.30),
+                ToneStep(1046.50, 70, 0.32),
+                ToneStep(1318.51, 160, 0.34)
+            )
+        )
+    }
+
     fun playRoundComplete(isWin: Boolean) {
         if (!isEnabled) return
         val notes = if (isWin) {

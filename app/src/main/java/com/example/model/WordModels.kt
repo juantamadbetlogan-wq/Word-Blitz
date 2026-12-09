@@ -325,10 +325,18 @@ data class PlacedWord(
     }
 }
 
+enum class TileBonusKind {
+    NONE,
+    GOLD_2X,
+    TIME_PLUS,
+    BLAST
+}
+
 data class MegaTile(
     val id: Long,
     val char: Char,
-    val dropRows: Int = 0
+    val dropRows: Int = 0,
+    val bonusKind: TileBonusKind = TileBonusKind.NONE
 )
 
 data class PoppedTileInfo(
@@ -336,13 +344,15 @@ data class PoppedTileInfo(
     val row: Int,
     val col: Int,
     val char: Char,
-    val colorIndex: Int = 0
+    val colorIndex: Int = 0,
+    val bonusKind: TileBonusKind = TileBonusKind.NONE
 )
 
 data class MegaCollapseResult(
     val board: WordSearchBoard,
     val poppedCells: List<GridCell>,
     val poppedTiles: List<PoppedTileInfo> = emptyList(),
+    val triggeredPowerKinds: List<TileBonusKind> = emptyList(),
     val didReshuffle: Boolean
 )
 

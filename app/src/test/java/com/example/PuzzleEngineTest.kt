@@ -9,6 +9,7 @@ import com.example.model.MEGA_MIN_DURATION_MINUTES
 import com.example.model.MEGA_MIN_DURATION_SECONDS
 import com.example.model.MegaCategoryRecord
 import com.example.model.PlacedWord
+import com.example.model.TileBonusKind
 import com.example.model.WordCategory
 import com.example.model.formatMegaDurationShort
 import com.example.model.formatMegaDurationWords
@@ -344,6 +345,144 @@ class PuzzleEngineTest {
                     assertEquals(unfound.word, spelled)
                 }
         }
+    }
+
+    @Test
+    fun initialBoardsPlacePowerTilesOnPlayableWordCells() {
+        val engine = PuzzleEngine()
+        val boards = listOf(
+            engine.generateMegaBoard(WordCategory.SCIENCE, gridSize = 10, targetWordCount = 14, seed = 101L),
+            engine.generateTimeKillerBoard(gridSize = 8, wordCount = 6, category = WordCategory.ANIMALS, seed = 202L),
+            engine.generateSoloBoard(category = WordCategory.BIOLOGY, levelNumber = 1, seed = 303L)
+        )
+
+        boards.forEach { board ->
+            val tiles = board.tileGrid!!
+            val allWordCells = board.placedWords.flatMap { it.cells() }.toSet()
+            val powerCells = buildList {
+                for (r in 0 until board.rows) {
+                    for (c in 0 until board.cols) {
+                        val kind = tiles[r][c].bonusKind
+                        if (kind != TileBonusKind.NONE) {
+                            add(GridCell(r, c) to kind)
+                        }
+                    }
+                }
+            }
+            assertTrue("Expected at least 3 power tiles on initial board", powerCells.size >= 3)
+            val kinds = powerCells.map { it.second }.toSet()
+            assertTrue(TileBonusKind.GOLD_2X in kinds)
+            assertTrue(TileBonusKind.TIME_PLUS in kinds)
+            assertTrue(TileBonusKind.BLAST in kinds)
+            assertTrue(powerCells.all { (cell, _) -> cell in allWordCells })
+        }
+    }
+
+    @Test
+    fun blastPowerTileExpandsTo3x3ExplosionInMegaAndLevelCollapse() {
+        val engine = PuzzleEngine()
+        val megaBoard = engine.generateMegaBoard(WordCategory.SCIENCE, gridSize = 9, targetWordCount = 12, seed = 88L)
+        val megaWord = megaBoard.placedWords.first { word ->
+            word.cells().any { it.row in 1 until 8 && it.col in 1 until 8 }
+        }
+        val megaCenter = megaWord.cells().first { it.row in 1 until 8 && it.col in 1 until 8 }
+        val megaTilesWithBlast = megaBoard.tileGrid!!.mapIndexed { r, row ->
+            row.mapIndexed { c, tile ->
+                if (r == megaCenter.row && c == megaCenter.col) {
+                    tile.copy(bonusKind = TileBonusKind.BLAST)
+                } else {
+                    tile
+                }
+            }
+        }
+        val boostedMegaBoard = megaBoard.copy(tileGrid = megaTilesWithBlast)
+        val megaCollapse = engine.collapseMegaBoard(
+            currentBoard = boostedMegaBoard,
+            poppedCells = megaWord.cells().toSet(),
+            alreadyFoundWords = setOf(megaWord.word),
+            seed = 99L,
+            expandBlastTiles = true,
+            spawnPowerTile = TileBonusKind.GOLD_2X
+        )
+
+        assertTrue(TileBonusKind.BLAST in megaCollapse.triggeredPowerKinds)
+        assertTrue(megaCollapse.poppedCells.size > megaWord.cells().size)
+        for (dr in -1..1) {
+            for (dc in -1..1) {
+                assertTrue(GridCell(megaCenter.row + dr, megaCenter.col + dc) in megaCollapse.poppedCells)
+            }
+        }
+        assertTrue(
+            megaCollapse.board.tileGrid!!.flatten().any { it.bonusKind != TileBonusKind.NONE }
+        )
+
+        val levelBoard = engine.generateTimeKillerBoard(gridSize = 8, wordCount = 6, category = WordCategory.ANIMALS, seed = 77L)
+        val levelWord = levelBoard.placedWords.first { word ->
+            word.cells().any { it.row in 1 until 7 && it.col in 1 until 7 }
+        }
+        val levelCenter = levelWord.cells().first { it.row in 1 until 7 && it.col in 1 until 7 }
+        val levelTilesWithBlast = levelBoard.tileGrid!!.mapIndexed { r, row ->
+            row.mapIndexed { c, tile ->
+                if (r == levelCenter.row && c == levelCenter.col) {
+                    tile.copy(bonusKind = TileBonusKind.BLAST)
+                } else {
+                    tile
+                }
+            }
+        }
+        val boostedLevelBoard = levelBoard.copy(tileGrid = levelTilesWithBlast)
+        val levelCollapse = engine.collapseLevelBoard(
+            currentBoard = boostedLevelBoard,
+            matchedWord = levelWord,
+            alreadyFoundWords = listOf(levelWord),
+            seed = 88L,
+            expandBlastTiles = true,
+            spawnPowerTile = TileBonusKind.TIME_PLUS
+        )
+
+        assertTrue(TileBonusKind.BLAST in levelCollapse.triggeredPowerKinds)
+        assertTrue(levelCollapse.poppedCells.size > levelWord.cells().size)
+        for (dr in -1..1) {
+            for (dc in -1..1) {
+                assertTrue(GridCell(levelCenter.row + dr, levelCenter.col + dc) in levelCollapse.poppedCells)
+            }
+        }
+    }
+
+    @Test
+    fun remixBoardPreservesFoundWordsAndValidRemainingWordCoordinates() {
+        val engine = PuzzleEngine()
+        val initial = engine.generateTimeKillerBoard(
+            gridSize = 9,
+            wordCount = 7,
+            category = WordCategory.GEOGRAPHY,
+            seed = 404L
+        )
+        val found = initial.placedWords.take(2)
+        val foundNames = found.map { it.word }.toSet()
+
+        val remixed = engine.remixBoard(
+            currentBoard = initial,
+            alreadyFoundWords = found,
+            isMegaMode = false,
+            seed = 505L
+        )
+
+        assertEquals(initial.boardId, remixed.boardId)
+        assertEquals(initial.collapseGeneration + 1L, remixed.collapseGeneration)
+        assertEquals(initial.placedWords.size, remixed.placedWords.size)
+        assertTrue(foundNames.all { name -> remixed.placedWords.any { it.word == name } })
+
+        val remixedTiles = remixed.tileGrid!!
+        assertEquals(remixed.rows * remixed.cols, remixedTiles.flatten().map { it.id }.toSet().size)
+        assertTrue(remixedTiles.flatten().any { it.bonusKind != TileBonusKind.NONE })
+
+        remixed.placedWords
+            .filter { it.word !in foundNames }
+            .forEach { unfound ->
+                val spelled = unfound.cells().map { c -> remixed.grid[c.row][c.col] }.joinToString("")
+                assertEquals(unfound.word, spelled)
+            }
     }
 }
 

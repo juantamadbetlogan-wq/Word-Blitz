@@ -24,6 +24,7 @@ import com.example.model.MEGA_MIN_DURATION_SECONDS
 import com.example.model.MegaCategoryRecord
 import com.example.model.PlacedWord
 import com.example.model.PoppedTileInfo
+import com.example.model.TileBonusKind
 import com.example.model.UiState
 import com.example.model.UserProfile
 import com.example.model.WordCategory
@@ -114,6 +115,13 @@ data class GameSessionState(
     val megaFoundWordHistory: Set<String> = emptySet(),
     val megaReshuffledLastMove: Boolean = false,
     val isBoardClearing: Boolean = false,
+    val remixesRemaining: Int = 2,
+    val luckyWord: String? = null,
+    val feverProgress: Float = 0f,
+    val feverSecondsLeft: Int = 0,
+    val powerTilesTriggeredCount: Int = 0,
+    val bonusSecondsEarnedInSession: Int = 0,
+    val maxComboReached: Int = 0,
     val challengeInfo: ChallengeSessionInfo? = null
 ) {
     val foundWordNames: Set<String>
@@ -121,6 +129,12 @@ data class GameSessionState(
 
     val isUntimed: Boolean
         get() = mode == GameMode.SOLO_CATEGORY
+
+    val isFeverActive: Boolean
+        get() = feverSecondsLeft > 0
+
+    val scoreMultiplier: Int
+        get() = if (isFeverActive) 3 else 1
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -546,7 +560,8 @@ class WordRushViewModel(
             totalWordsInRun = board.placedWords.size,
             remainingSeconds = duration,
             totalSeconds = duration,
-            elapsedSeconds = 0
+            elapsedSeconds = 0,
+            luckyWord = pickLuckyWord(board, emptySet())
         )
         startTimer()
     }
@@ -592,6 +607,7 @@ class WordRushViewModel(
             remainingSeconds = challengeMode.durationSeconds,
             totalSeconds = challengeMode.durationSeconds,
             elapsedSeconds = 0,
+            luckyWord = pickLuckyWord(board, emptySet()),
             challengeInfo = challengeInfo
         )
         startTimer()
@@ -635,6 +651,7 @@ class WordRushViewModel(
             remainingSeconds = duration,
             totalSeconds = duration,
             elapsedSeconds = 0,
+            luckyWord = pickLuckyWord(board, emptySet()),
             challengeInfo = challengeInfo
         )
         startTimer()
@@ -721,9 +738,20 @@ class WordRushViewModel(
                 if (current.isFinished) break
                 if (current.isPausedForAd || current.isBoardClearing) continue
 
+                val nextFeverSeconds = (current.feverSecondsLeft - 1).coerceAtLeast(0)
+                val nextFeverProgress = when {
+                    nextFeverSeconds > 0 -> 1f
+                    current.feverSecondsLeft > 0 && nextFeverSeconds == 0 -> 0f
+                    else -> (current.feverProgress - 0.08f).coerceAtLeast(0f)
+                }
+
                 if (current.isUntimed) {
                     _activeSession.update { state ->
-                        state?.copy(elapsedSeconds = state.elapsedSeconds + 1)
+                        state?.copy(
+                            elapsedSeconds = state.elapsedSeconds + 1,
+                            feverSecondsLeft = nextFeverSeconds,
+                            feverProgress = nextFeverProgress
+                        )
                     }
                 } else {
                     val nextSeconds = current.remainingSeconds - 1
@@ -737,7 +765,9 @@ class WordRushViewModel(
                         _activeSession.update { state ->
                             state?.copy(
                                 remainingSeconds = nextSeconds,
-                                elapsedSeconds = state.elapsedSeconds + 1
+                                elapsedSeconds = state.elapsedSeconds + 1,
+                                feverSecondsLeft = nextFeverSeconds,
+                                feverProgress = nextFeverProgress
                             )
                         }
                     }
@@ -834,7 +864,9 @@ class WordRushViewModel(
                 _activeSession.update {
                     it?.copy(
                         comboStreak = 0,
+                        feverProgress = if (it.isFeverActive) 1f else (it.feverProgress * 0.5f),
                         megaPoppedCells = emptyList(),
+                        poppedTiles = emptyList(),
                         megaReshuffledLastMove = false,
                         feedbackText = "$mistakePhrase ($forward)",
                         isFeedbackPositive = false,
@@ -848,18 +880,14 @@ class WordRushViewModel(
             }
 
             val nextStreak = current.comboStreak + 1
-            val points = puzzleEngine.scoreForWord(matched.word, nextStreak)
-            val nextScore = current.score + points
             val nextWordsFoundInRun = current.totalWordsFoundInRun + 1
             val updatedHistory = current.megaFoundWordHistory + matched.word
-            val milestoneCoins = if (nextWordsFoundInRun % 5 == 0) 10 else 0
+            val hitLuckyWord = matched.word == current.luckyWord
             val waveCleared = nextWordsFoundInRun % 10 == 0
-            val streakSuffix = if (nextStreak >= 2) " • ${nextStreak}x Streak!" else ""
-
-            if (milestoneCoins > 0) {
-                viewModelScope.launch {
-                    localGameStore.addCoins(milestoneCoins)
-                }
+            val requestedSpawn = when {
+                hitLuckyWord -> TileBonusKind.BLAST
+                nextStreak >= 3 && nextStreak % 2 == 1 -> TileBonusKind.GOLD_2X
+                else -> null
             }
 
             val collapseResult = puzzleEngine.collapseMegaBoard(
@@ -867,19 +895,81 @@ class WordRushViewModel(
                 poppedCells = matched.cells().toSet(),
                 alreadyFoundWords = updatedHistory,
                 availableTopics = availableTopics,
-                poppedColorIndex = matched.colorIndex
+                poppedColorIndex = matched.colorIndex,
+                expandBlastTiles = true,
+                spawnPowerTile = requestedSpawn
             )
 
-            if (collapseResult.didReshuffle) {
-                soundEffects.playBoardCleared()
-            } else {
-                soundEffects.playWordFound(nextStreak)
+            val triggered = collapseResult.triggeredPowerKinds
+            val wasFeverActive = current.isFeverActive
+            val nextFeverSeconds = when {
+                wasFeverActive -> (current.feverSecondsLeft + 1).coerceAtMost(10)
+                (current.feverProgress + if (matched.word.length >= 6 || triggered.isNotEmpty()) 0.45f else 0.34f) >= 1f -> 10
+                else -> 0
             }
-            val praise = if (collapseResult.didReshuffle) {
-                "Cascade Shuffle!"
+            val justActivatedFever = !wasFeverActive && nextFeverSeconds > 0
+            val nextFeverProgress = if (nextFeverSeconds > 0) {
+                1f
             } else {
-                voiceCoach?.speakWordFound(matched.word, nextStreak)
+                (current.feverProgress + if (matched.word.length >= 6 || triggered.isNotEmpty()) 0.45f else 0.34f).coerceAtMost(1f)
+            }
+
+            val basePoints = puzzleEngine.scoreForWord(matched.word, nextStreak)
+            val feverMult = if (wasFeverActive || justActivatedFever) 3 else 1
+            val goldMult = if (TileBonusKind.GOLD_2X in triggered) 2 else 1
+            val blastBonus = if (TileBonusKind.BLAST in triggered) 75 else 0
+            val luckyBonus = if (hitLuckyWord) 100 else 0
+            val points = basePoints * feverMult * goldMult + blastBonus + luckyBonus
+            val nextScore = current.score + points
+
+            val timeAdded = if (TileBonusKind.TIME_PLUS in triggered) 5 else 0
+            val milestoneCoins = if (nextWordsFoundInRun % 5 == 0) 10 else 0
+            val powerCoins = (if (TileBonusKind.GOLD_2X in triggered) 5 else 0) +
+                (if (TileBonusKind.BLAST in triggered) 3 else 0) +
+                (if (TileBonusKind.TIME_PLUS in triggered) 3 else 0)
+            val luckyCoins = if (hitLuckyWord) 10 else 0
+            val feverCoins = if (nextFeverSeconds > 0) 2 else 0
+            val totalCoinsAwarded = milestoneCoins + powerCoins + luckyCoins + feverCoins
+
+            if (totalCoinsAwarded > 0) {
+                viewModelScope.launch {
+                    localGameStore.addCoins(totalCoinsAwarded)
+                }
+            }
+
+            when {
+                justActivatedFever -> soundEffects.playFeverActivated()
+                TileBonusKind.BLAST in triggered -> soundEffects.playPowerTileTriggered(isBlast = true)
+                triggered.isNotEmpty() || hitLuckyWord -> soundEffects.playPowerTileTriggered(isBlast = false)
+                collapseResult.didReshuffle -> soundEffects.playBoardCleared()
+                else -> soundEffects.playWordFound(nextStreak)
+            }
+
+            val praise = when {
+                justActivatedFever -> voiceCoach?.speakFeverRush() ?: "FEVER RUSH! 3x!"
+                TileBonusKind.BLAST in triggered -> voiceCoach?.speakPowerTile("Mega blast!") ?: "MEGA BLAST!"
+                TileBonusKind.GOLD_2X in triggered -> voiceCoach?.speakPowerTile("Double gold!") ?: "2x GOLD!"
+                TileBonusKind.TIME_PLUS in triggered -> voiceCoach?.speakPowerTile("Bonus time!") ?: "+5s TIME!"
+                hitLuckyWord -> voiceCoach?.speakLuckyWord() ?: "CROWN BONUS!"
+                collapseResult.didReshuffle -> "Cascade Shuffle!"
+                else -> voiceCoach?.speakWordFound(matched.word, nextStreak)
                     ?: defaultPraiseForWord(matched.word, nextStreak)
+            }
+
+            val bonusBadges = buildList {
+                if (justActivatedFever) add("FEVER 3x!")
+                else if (wasFeverActive) add("3x FEVER")
+                if (TileBonusKind.GOLD_2X in triggered) add("2x GOLD")
+                if (TileBonusKind.BLAST in triggered) add("BLAST!")
+                if (timeAdded > 0) add("+${timeAdded}s")
+                if (hitLuckyWord) add("CROWN +$luckyBonus")
+                if (nextStreak >= 2) add("${nextStreak}x")
+            }
+            val badgeText = if (bonusBadges.isNotEmpty()) " • ${bonusBadges.joinToString(" • ")}" else ""
+            val nextLuckyWord = if (hitLuckyWord || collapseResult.board.placedWords.none { it.word == current.luckyWord }) {
+                pickLuckyWord(collapseResult.board, emptySet())
+            } else {
+                current.luckyWord
             }
 
             _activeSession.update {
@@ -892,28 +982,35 @@ class WordRushViewModel(
                     totalWordsInRun = maxOf(it.totalWordsInRun, nextWordsFoundInRun + collapseResult.board.placedWords.size),
                     score = nextScore,
                     comboStreak = nextStreak,
+                    remainingSeconds = (it.remainingSeconds + timeAdded).coerceAtMost(it.totalSeconds + 60),
                     megaPoppedCells = collapseResult.poppedCells,
                     poppedTiles = collapseResult.poppedTiles,
                     megaPoppedColorIndex = matched.colorIndex,
                     megaFoundWordHistory = updatedHistory,
                     megaReshuffledLastMove = collapseResult.didReshuffle,
+                    luckyWord = nextLuckyWord,
+                    feverProgress = nextFeverProgress,
+                    feverSecondsLeft = nextFeverSeconds,
+                    powerTilesTriggeredCount = it.powerTilesTriggeredCount + triggered.size,
+                    bonusSecondsEarnedInSession = it.bonusSecondsEarnedInSession + timeAdded,
+                    maxComboReached = maxOf(it.maxComboReached, nextStreak),
                     feedbackText = if (collapseResult.didReshuffle) {
                         "+$points pts for ${matched.word} • Cascade Shuffle!"
                     } else {
-                        "+$points pts for ${matched.word}$streakSuffix"
+                        "+$points pts for ${matched.word}$badgeText"
                     },
                     isFeedbackPositive = true,
                     effectEventId = it.effectEventId + 1L,
-                    lastEffectKind = if (collapseResult.didReshuffle) {
+                    lastEffectKind = if (collapseResult.didReshuffle || justActivatedFever || TileBonusKind.BLAST in triggered) {
                         GameplayEffectKind.BOARD_CLEARED
-                    } else if (nextStreak >= 2) {
+                    } else if (nextStreak >= 2 || triggered.isNotEmpty() || hitLuckyWord) {
                         GameplayEffectKind.COMBO_STREAK
                     } else {
                         GameplayEffectKind.WORD_FOUND
                     },
                     lastPraiseText = praise,
                     lastPointsDelta = points,
-                    coinsEarnedInSession = it.coinsEarnedInSession + milestoneCoins
+                    coinsEarnedInSession = it.coinsEarnedInSession + totalCoinsAwarded
                 )
             }
             checkAndBroadcastCategoryRecord(current.category, nextScore, nextWordsFoundInRun)
@@ -937,6 +1034,7 @@ class WordRushViewModel(
                 _activeSession.update {
                     it?.copy(
                         comboStreak = 0,
+                        feverProgress = if (it.isFeverActive) 1f else (it.feverProgress * 0.5f),
                         feedbackText = "$mistakePhrase ($forward)",
                         isFeedbackPositive = false,
                         effectEventId = it.effectEventId + 1L,
@@ -950,12 +1048,10 @@ class WordRushViewModel(
         }
 
         val nextStreak = current.comboStreak + 1
-        val points = puzzleEngine.scoreForWord(matched.word, nextStreak)
         val updatedFound = current.foundWords + matched
-        val nextScore = current.score + points
         val nextWordsFoundInRun = current.totalWordsFoundInRun + 1
         val clearedBoard = updatedFound.size >= current.board.placedWords.size
-        val streakSuffix = if (nextStreak >= 2) " • ${nextStreak}x Streak!" else ""
+        val hitLuckyWord = matched.word == current.luckyWord
 
         val statsSnapshot = localStats.value
         val availableTopics = WordCategory.unlockedTopics(
@@ -967,25 +1063,82 @@ class WordRushViewModel(
         } else {
             System.nanoTime()
         }
+        val requestedSpawn = when {
+            hitLuckyWord -> TileBonusKind.BLAST
+            nextStreak >= 3 && nextStreak % 2 == 1 -> TileBonusKind.GOLD_2X
+            else -> null
+        }
         val collapseResult = puzzleEngine.collapseLevelBoard(
             currentBoard = current.board,
             matchedWord = matched,
             alreadyFoundWords = updatedFound,
             seed = collapseSeed,
-            availableTopics = availableTopics
+            availableTopics = availableTopics,
+            expandBlastTiles = true,
+            spawnPowerTile = requestedSpawn
         )
+
+        val triggered = collapseResult.triggeredPowerKinds
+        val wasFeverActive = current.isFeverActive
+        val nextFeverSeconds = when {
+            wasFeverActive -> (current.feverSecondsLeft + 1).coerceAtMost(10)
+            (current.feverProgress + if (matched.word.length >= 6 || triggered.isNotEmpty()) 0.45f else 0.34f) >= 1f -> 10
+            else -> 0
+        }
+        val justActivatedFever = !wasFeverActive && nextFeverSeconds > 0
+        val nextFeverProgress = if (nextFeverSeconds > 0) {
+            1f
+        } else {
+            (current.feverProgress + if (matched.word.length >= 6 || triggered.isNotEmpty()) 0.45f else 0.34f).coerceAtMost(1f)
+        }
+
+        val basePoints = puzzleEngine.scoreForWord(matched.word, nextStreak)
+        val feverMult = if (wasFeverActive || justActivatedFever) 3 else 1
+        val goldMult = if (TileBonusKind.GOLD_2X in triggered) 2 else 1
+        val blastBonus = if (TileBonusKind.BLAST in triggered) 75 else 0
+        val luckyBonus = if (hitLuckyWord) 100 else 0
+        val untimedTimeSubBonus = if (current.isUntimed && TileBonusKind.TIME_PLUS in triggered) 100 else 0
+        val points = basePoints * feverMult * goldMult + blastBonus + luckyBonus + untimedTimeSubBonus
+        val nextScore = current.score + points
+
+        val timeAdded = if (!current.isUntimed && TileBonusKind.TIME_PLUS in triggered) 5 else 0
+        val powerCoins = (if (TileBonusKind.GOLD_2X in triggered) 5 else 0) +
+            (if (TileBonusKind.BLAST in triggered) 3 else 0) +
+            (if (TileBonusKind.TIME_PLUS in triggered) (if (current.isUntimed) 8 else 3) else 0)
+        val luckyCoins = if (hitLuckyWord) 10 else 0
+        val feverCoins = if (nextFeverSeconds > 0) 2 else 0
+        val wordActionCoins = powerCoins + luckyCoins + feverCoins
+
+        val bonusBadges = buildList {
+            if (justActivatedFever) add("FEVER 3x!")
+            else if (wasFeverActive) add("3x FEVER")
+            if (TileBonusKind.GOLD_2X in triggered) add("2x GOLD")
+            if (TileBonusKind.BLAST in triggered) add("BLAST!")
+            if (timeAdded > 0) add("+${timeAdded}s")
+            else if (untimedTimeSubBonus > 0) add("+8🪙")
+            if (hitLuckyWord) add("CROWN +$luckyBonus")
+            if (nextStreak >= 2) add("${nextStreak}x")
+        }
+        val badgeText = if (bonusBadges.isNotEmpty()) " • ${bonusBadges.joinToString(" • ")}" else ""
+        val updatedFoundNames = updatedFound.map { it.word }.toSet()
+        val nextLuckyWord = if (hitLuckyWord || collapseResult.board.placedWords.none { it.word == current.luckyWord && it.word !in updatedFoundNames }) {
+            pickLuckyWord(collapseResult.board, updatedFoundNames)
+        } else {
+            current.luckyWord
+        }
 
         if (clearedBoard) {
             soundEffects.playBoardCleared()
             val clearPhrase = voiceCoach?.speakBoardCleared() ?: "Level Cleared!"
-            val clearCoins = if (current.mode == GameMode.DAILY_CHALLENGE) 35 else 25
+            val clearCoins = (if (current.mode == GameMode.DAILY_CHALLENGE) 35 else 25) + wordActionCoins
             viewModelScope.launch {
                 localGameStore.incrementCategoryClear(current.board.category)
                 localGameStore.addCoins(clearCoins)
             }
 
             if (current.mode == GameMode.DAILY_CHALLENGE) {
-                val dailyTimeBonus = current.remainingSeconds * 4
+                val updatedRemaining = current.remainingSeconds + timeAdded
+                val dailyTimeBonus = updatedRemaining * 4
                 timerJob?.cancel()
                 _activeSession.update {
                     it?.copy(
@@ -996,10 +1149,17 @@ class WordRushViewModel(
                         totalWordsFoundInRun = nextWordsFoundInRun,
                         score = nextScore,
                         comboStreak = nextStreak,
+                        remainingSeconds = updatedRemaining,
                         megaPoppedCells = collapseResult.poppedCells,
                         poppedTiles = collapseResult.poppedTiles,
                         megaPoppedColorIndex = matched.colorIndex,
                         isBoardClearing = true,
+                        luckyWord = null,
+                        feverProgress = nextFeverProgress,
+                        feverSecondsLeft = nextFeverSeconds,
+                        powerTilesTriggeredCount = it.powerTilesTriggeredCount + triggered.size,
+                        bonusSecondsEarnedInSession = it.bonusSecondsEarnedInSession + timeAdded,
+                        maxComboReached = maxOf(it.maxComboReached, nextStreak),
                         feedbackText = "+$points pts & +$clearCoins coins!",
                         isFeedbackPositive = true,
                         effectEventId = it.effectEventId + 1L,
@@ -1029,10 +1189,17 @@ class WordRushViewModel(
                         totalWordsFoundInRun = nextWordsFoundInRun,
                         score = updatedScore,
                         comboStreak = nextStreak,
+                        remainingSeconds = if (it.isUntimed) it.remainingSeconds else (it.remainingSeconds + timeAdded).coerceAtMost(it.totalSeconds + 60),
                         megaPoppedCells = collapseResult.poppedCells,
                         poppedTiles = collapseResult.poppedTiles,
                         megaPoppedColorIndex = matched.colorIndex,
                         isBoardClearing = true,
+                        luckyWord = null,
+                        feverProgress = nextFeverProgress,
+                        feverSecondsLeft = nextFeverSeconds,
+                        powerTilesTriggeredCount = it.powerTilesTriggeredCount + triggered.size,
+                        bonusSecondsEarnedInSession = it.bonusSecondsEarnedInSession + timeAdded,
+                        maxComboReached = maxOf(it.maxComboReached, nextStreak),
                         feedbackText = "Level ${current.levelNumber} cleared! +$clearBonus pts • +$clearCoins coins",
                         isFeedbackPositive = true,
                         effectEventId = it.effectEventId + 1L,
@@ -1064,6 +1231,8 @@ class WordRushViewModel(
                             megaPoppedCells = emptyList(),
                             poppedTiles = emptyList(),
                             isBoardClearing = false,
+                            remixesRemaining = (state.remixesRemaining + 1).coerceAtMost(3),
+                            luckyWord = pickLuckyWord(nextBoard, emptySet()),
                             levelNumber = nextLevel,
                             boardsCleared = nextBoardsCleared,
                             totalWordsInRun = state.totalWordsInRun + nextBoard.placedWords.size,
@@ -1074,9 +1243,28 @@ class WordRushViewModel(
                 }
             }
         } else {
-            soundEffects.playWordFound(nextStreak)
-            val praise = voiceCoach?.speakWordFound(matched.word, nextStreak)
-                ?: defaultPraiseForWord(matched.word, nextStreak)
+            if (wordActionCoins > 0) {
+                viewModelScope.launch {
+                    localGameStore.addCoins(wordActionCoins)
+                }
+            }
+            when {
+                justActivatedFever -> soundEffects.playFeverActivated()
+                TileBonusKind.BLAST in triggered -> soundEffects.playPowerTileTriggered(isBlast = true)
+                triggered.isNotEmpty() || hitLuckyWord -> soundEffects.playPowerTileTriggered(isBlast = false)
+                else -> soundEffects.playWordFound(nextStreak)
+            }
+            val praise = when {
+                justActivatedFever -> voiceCoach?.speakFeverRush() ?: "FEVER RUSH! 3x!"
+                TileBonusKind.BLAST in triggered -> voiceCoach?.speakPowerTile("Mega blast!") ?: "MEGA BLAST!"
+                TileBonusKind.GOLD_2X in triggered -> voiceCoach?.speakPowerTile("Double gold!") ?: "2x GOLD!"
+                TileBonusKind.TIME_PLUS in triggered -> voiceCoach?.speakPowerTile(
+                    if (current.isUntimed) "Bonus treasure!" else "Bonus time!"
+                ) ?: (if (current.isUntimed) "+8 COINS!" else "+5s TIME!")
+                hitLuckyWord -> voiceCoach?.speakLuckyWord() ?: "CROWN BONUS!"
+                else -> voiceCoach?.speakWordFound(matched.word, nextStreak)
+                    ?: defaultPraiseForWord(matched.word, nextStreak)
+            }
             _activeSession.update {
                 it?.copy(
                     board = collapseResult.board,
@@ -1085,19 +1273,79 @@ class WordRushViewModel(
                     totalWordsFoundInRun = nextWordsFoundInRun,
                     score = nextScore,
                     comboStreak = nextStreak,
+                    remainingSeconds = if (it.isUntimed) it.remainingSeconds else (it.remainingSeconds + timeAdded).coerceAtMost(it.totalSeconds + 60),
                     megaPoppedCells = collapseResult.poppedCells,
                     poppedTiles = collapseResult.poppedTiles,
                     megaPoppedColorIndex = matched.colorIndex,
-                    feedbackText = "+$points pts for ${matched.word}$streakSuffix",
+                    luckyWord = nextLuckyWord,
+                    feverProgress = nextFeverProgress,
+                    feverSecondsLeft = nextFeverSeconds,
+                    powerTilesTriggeredCount = it.powerTilesTriggeredCount + triggered.size,
+                    bonusSecondsEarnedInSession = it.bonusSecondsEarnedInSession + timeAdded,
+                    maxComboReached = maxOf(it.maxComboReached, nextStreak),
+                    coinsEarnedInSession = it.coinsEarnedInSession + wordActionCoins,
+                    feedbackText = "+$points pts for ${matched.word}$badgeText",
                     isFeedbackPositive = true,
                     effectEventId = it.effectEventId + 1L,
-                    lastEffectKind = if (nextStreak >= 2) GameplayEffectKind.COMBO_STREAK else GameplayEffectKind.WORD_FOUND,
+                    lastEffectKind = if (justActivatedFever || TileBonusKind.BLAST in triggered) {
+                        GameplayEffectKind.BOARD_CLEARED
+                    } else if (nextStreak >= 2 || triggered.isNotEmpty() || hitLuckyWord) {
+                        GameplayEffectKind.COMBO_STREAK
+                    } else {
+                        GameplayEffectKind.WORD_FOUND
+                    },
                     lastPraiseText = praise,
                     lastPointsDelta = points
                 )
             }
             checkAndBroadcastCategoryRecord(current.category, nextScore, nextWordsFoundInRun)
         }
+    }
+
+    fun remixCurrentBoard() {
+        val current = _activeSession.value ?: return
+        if (current.isFinished || current.isPausedForAd || current.isBoardClearing) return
+        if (current.remixesRemaining <= 0) {
+            soundEffects.playInvalidSwipe()
+            _activeSession.update {
+                it?.copy(
+                    feedbackText = "No shuffles left this round!",
+                    isFeedbackPositive = false
+                )
+            }
+            return
+        }
+        val statsSnapshot = localStats.value
+        val availableTopics = WordCategory.unlockedTopics(
+            challengesCount = statsSnapshot.challengesCount,
+            unlockedCategoryIds = statsSnapshot.unlockedCategories
+        )
+        val remixed = puzzleEngine.remixBoard(
+            currentBoard = current.board,
+            alreadyFoundWords = current.foundWords,
+            isMegaMode = current.mode == GameMode.MEGA_GRID,
+            availableTopics = availableTopics
+        )
+        soundEffects.playBoardCleared()
+        val remainingRemixes = current.remixesRemaining - 1
+        _activeSession.update { state ->
+            state?.copy(
+                board = remixed,
+                hintedCell = null,
+                megaPoppedCells = emptyList(),
+                poppedTiles = emptyList(),
+                remixesRemaining = remainingRemixes,
+                luckyWord = pickLuckyWord(remixed, state.foundWordNames),
+                feedbackText = "Board Shuffled! ($remainingRemixes left)",
+                isFeedbackPositive = true
+            )
+        }
+    }
+
+    private fun pickLuckyWord(board: WordSearchBoard, excludedWords: Set<String>): String? {
+        val candidates = board.placedWords.filter { it.word !in excludedWords }
+        if (candidates.isEmpty()) return null
+        return candidates.firstOrNull { it.word.length in 4..6 }?.word ?: candidates.first().word
     }
 
     private fun defaultPraiseForWord(word: String, streak: Int): String = when {

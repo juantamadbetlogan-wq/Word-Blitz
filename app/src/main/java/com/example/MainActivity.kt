@@ -255,6 +255,7 @@ private fun WordRushAuthenticatedOrOfflineHost(
             readDraggedWord = viewModel::readDraggedWord,
             onSubmitSelection = viewModel::submitSelection,
             onUseHint = viewModel::useHint,
+            onRemixBoard = viewModel::remixCurrentBoard,
             onWatchHintAd = {
                 viewModel.pauseForAd()
                 adManager.showRewardedHintAd(

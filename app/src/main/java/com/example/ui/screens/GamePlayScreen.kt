@@ -52,6 +52,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AllInclusive
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -63,6 +64,8 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.MusicOff
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
@@ -117,6 +120,7 @@ import com.example.model.GridCell
 import com.example.model.MegaCategoryRecord
 import com.example.model.PlacedWord
 import com.example.model.PoppedTileInfo
+import com.example.model.TileBonusKind
 import com.example.model.WordCategory
 import com.example.model.WordSearchBoard
 import com.example.model.formatMegaDurationShort
@@ -169,6 +173,7 @@ fun GamePlayScreen(
     readDraggedWord: (GridCell, GridCell) -> String,
     onSubmitSelection: (GridCell, GridCell) -> Unit,
     onUseHint: () -> Unit,
+    onRemixBoard: () -> Unit = {},
     onWatchHintAd: () -> Unit,
     onShowLevelClearedAd: (() -> Unit) -> Unit,
     onLevelAdClosed: () -> Unit,
@@ -228,6 +233,7 @@ fun GamePlayScreen(
                 readDraggedWord = readDraggedWord,
                 onSubmitSelection = onSubmitSelection,
                 onUseHint = onUseHint,
+                onRemixBoard = onRemixBoard,
                 onWatchHintAd = onWatchHintAd,
                 onFinishEarly = onFinishEarly,
                 modifier = Modifier
@@ -263,6 +269,7 @@ private fun ActiveWordSearchContent(
     readDraggedWord: (GridCell, GridCell) -> String,
     onSubmitSelection: (GridCell, GridCell) -> Unit,
     onUseHint: () -> Unit,
+    onRemixBoard: () -> Unit,
     onWatchHintAd: () -> Unit,
     onFinishEarly: () -> Unit,
     modifier: Modifier = Modifier
@@ -365,9 +372,21 @@ private fun ActiveWordSearchContent(
         }
     }
 
+    val feverInfinite = rememberInfiniteTransition(label = "feverBorderPulse")
+    val feverGlowAlpha by feverInfinite.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "feverGlowAlpha"
+    )
+
     val boardBorderColor by animateColorAsState(
         targetValue = when {
             mistakeFlash -> CoralPrimary
+            session.isFeverActive -> CoralPrimary.copy(alpha = feverGlowAlpha)
             showCallout && calloutIsPositive -> EmeraldTertiary
             else -> Color(0xFFE2E8F0)
         },
@@ -637,7 +656,17 @@ private fun ActiveWordSearchContent(
             trackColor = MaterialTheme.colorScheme.surfaceVariant
         )
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
+
+        FeverRushHudBar(
+            isFeverActive = session.isFeverActive,
+            feverProgress = session.feverProgress,
+            feverSecondsLeft = session.feverSecondsLeft,
+            isUntimed = session.isUntimed,
+            feverPulseAlpha = feverGlowAlpha
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
 
         // Live selection word preview or feedback pill
         Box(
@@ -702,7 +731,7 @@ private fun ActiveWordSearchContent(
                 colors = CardDefaults.cardColors(containerColor = Color.White),
                 elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
                 border = BorderStroke(
-                    width = if (mistakeFlash) 2.5.dp else 1.5.dp,
+                    width = if (mistakeFlash || session.isFeverActive) 2.5.dp else 1.5.dp,
                     color = boardBorderColor
                 ),
                 modifier = Modifier
@@ -716,6 +745,7 @@ private fun ActiveWordSearchContent(
                         poppedTiles = session.poppedTiles,
                         poppedColorIndex = session.megaPoppedColorIndex,
                         hintedCell = session.hintedCell,
+                        isUntimed = session.isUntimed,
                         dragStart = dragStart,
                         dragEnd = dragEnd,
                         onDragUpdated = { start, end ->
@@ -817,21 +847,26 @@ private fun ActiveWordSearchContent(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Word Bank Header + Music Toggle + Limited Hint / Watch Ad Button
+        // Word Bank Header + Music Toggle + Shuffle + Limited Hint / Watch Ad Button
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
                 Text(
                     text = if (session.mode == GameMode.MEGA_GRID) {
-                        "Words on Board (${session.board.placedWords.size})"
+                        "Board (${session.board.placedWords.size})"
                     } else {
                         "Words to Find"
                     },
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 IconButton(
                     onClick = onToggleMusic,
@@ -846,10 +881,35 @@ private fun ActiveWordSearchContent(
                 }
             }
 
+            FilledTonalButton(
+                onClick = onRemixBoard,
+                enabled = session.remixesRemaining > 0 && !session.isBoardClearing,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .height(40.dp)
+                    .testTag("remix_board_button"),
+                shape = RoundedCornerShape(50)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Shuffle,
+                    contentDescription = "Shuffle board",
+                    tint = if (session.remixesRemaining > 0) CobaltSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Mix (${session.remixesRemaining})",
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+
             val hasHints = session.hintsRemaining > 0
             if (hasHints) {
                 FilledTonalButton(
                     onClick = onUseHint,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     modifier = Modifier
                         .height(40.dp)
                         .testTag("hint_button"),
@@ -859,17 +919,20 @@ private fun ActiveWordSearchContent(
                         imageVector = Icons.Rounded.Lightbulb,
                         contentDescription = null,
                         tint = AmberGold,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = "Hint (${session.hintsRemaining})",
-                        style = MaterialTheme.typography.labelLarge
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             } else {
                 Button(
                     onClick = onWatchHintAd,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = AmberGold,
                         contentColor = Color(0xFF1E1B18)
@@ -882,13 +945,15 @@ private fun ActiveWordSearchContent(
                     Icon(
                         imageVector = Icons.Rounded.PlayCircle,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = if (isRewardedAdReady) "Watch Ad +1 Hint" else "Ad +1 Hint",
+                        text = if (isRewardedAdReady) "Ad +1 Hint" else "+1 Hint",
                         style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -899,6 +964,7 @@ private fun ActiveWordSearchContent(
         WordChipBank(
             placedWords = session.board.placedWords,
             foundWordNames = session.foundWordNames,
+            luckyWord = session.luckyWord,
             compact = session.board.rows >= 11
         )
 
@@ -1145,11 +1211,116 @@ private fun AsyncChallengeBanner(
     }
 }
 
+@Composable
+private fun FeverRushHudBar(
+    isFeverActive: Boolean,
+    feverProgress: Float,
+    feverSecondsLeft: Int,
+    isUntimed: Boolean,
+    feverPulseAlpha: Float
+) {
+    val barColor = if (isFeverActive) {
+        CoralPrimary.copy(alpha = (0.14f + feverPulseAlpha * 0.14f).coerceIn(0f, 0.3f))
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+    }
+    val borderColor = if (isFeverActive) CoralPrimary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+    val animatedFill by animateFloatAsState(
+        targetValue = if (isFeverActive) (feverSecondsLeft / 10f).coerceIn(0f, 1f) else feverProgress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 240),
+        label = "feverFill"
+    )
+
+    Surface(
+        color = barColor,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("fever_rush_bar")
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isFeverActive) Icons.Rounded.LocalFireDepartment else Icons.Rounded.Bolt,
+                        contentDescription = null,
+                        tint = if (isFeverActive) CoralPrimary else AmberGold,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = if (isFeverActive) {
+                            "FEVER RUSH! 3x SCORE • ${feverSecondsLeft}s"
+                        } else {
+                            "Fever Gauge • Match fast for 3x"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isFeverActive) CoralPrimary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PowerLegendBadge(text = "2x", bg = Color(0xFFFEF08A), fg = Color(0xFF78350F))
+                    PowerLegendBadge(
+                        text = if (isUntimed) "+★" else "+5s",
+                        bg = Color(0xFFCFFAFE),
+                        fg = Color(0xFF155E75)
+                    )
+                    PowerLegendBadge(text = "⚡3x3", bg = Color(0xFFFED7AA), fg = Color(0xFF9A3412))
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            LinearProgressIndicator(
+                progress = { animatedFill },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                color = if (isFeverActive) CoralPrimary else AmberGold,
+                trackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PowerLegendBadge(text: String, bg: Color, fg: Color) {
+    Surface(
+        color = bg,
+        shape = RoundedCornerShape(6.dp)
+    ) {
+        Text(
+            text = text,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 9.sp,
+            color = fg,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WordChipBank(
     placedWords: List<PlacedWord>,
     foundWordNames: Set<String>,
+    luckyWord: String? = null,
     compact: Boolean = false
 ) {
     FlowRow(
@@ -1159,11 +1330,20 @@ internal fun WordChipBank(
     ) {
         placedWords.forEach { placed ->
             val isFound = placed.word in foundWordNames
+            val isLucky = !isFound && luckyWord != null && placed.word == luckyWord
             val pillColor = WordPillPalette[placed.colorIndex % WordPillPalette.size]
             Surface(
-                color = if (isFound) pillColor else MaterialTheme.colorScheme.surface,
+                color = when {
+                    isFound -> pillColor
+                    isLucky -> Color(0xFFFEF3C7)
+                    else -> MaterialTheme.colorScheme.surface
+                },
                 shape = RoundedCornerShape(50),
-                border = if (isFound) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                border = when {
+                    isFound -> null
+                    isLucky -> BorderStroke(1.5.dp, AmberGold)
+                    else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                },
                 tonalElevation = if (isFound) 0.dp else 1.dp
             ) {
                 Row(
@@ -1181,13 +1361,25 @@ internal fun WordChipBank(
                             modifier = Modifier.size(if (compact) 12.dp else 14.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
+                    } else if (isLucky) {
+                        Icon(
+                            imageVector = Icons.Rounded.WorkspacePremium,
+                            contentDescription = "Lucky Bonus Word",
+                            tint = Color(0xFFB45309),
+                            modifier = Modifier.size(if (compact) 13.dp else 15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
                     }
                     Text(
-                        text = placed.word,
+                        text = if (isLucky) "${placed.word} ★" else placed.word,
                         style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         textDecoration = if (isFound) TextDecoration.LineThrough else TextDecoration.None,
-                        color = if (isFound) Color.White else MaterialTheme.colorScheme.onSurface
+                        color = when {
+                            isFound -> Color.White
+                            isLucky -> Color(0xFF78350F)
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
                     )
                 }
             }
@@ -1391,6 +1583,7 @@ internal fun MegaCascadeGridCanvas(
     poppedTiles: List<PoppedTileInfo> = emptyList(),
     poppedColorIndex: Int,
     hintedCell: GridCell?,
+    isUntimed: Boolean = false,
     dragStart: GridCell?,
     dragEnd: GridCell?,
     onDragUpdated: (GridCell?, GridCell?) -> Unit,
@@ -1588,16 +1781,28 @@ internal fun MegaCascadeGridCanvas(
                         val cell = GridCell(r, c)
                         val isActive = cell in activeCells
                         val isHinted = hintedCell == cell
+                        val bonusKind = tile.bonusKind
                         val tileColor = MegaTileSurfaceColors[(tile.id % MegaTileSurfaceColors.size).toInt()]
                         val bgColor = when {
                             isActive -> CobaltSecondary
                             isHinted -> AmberGold.copy(alpha = 0.35f + hintPulseAlpha * 0.35f)
+                            bonusKind == TileBonusKind.GOLD_2X -> Color(0xFFFEF08A)
+                            bonusKind == TileBonusKind.TIME_PLUS -> Color(0xFFCFFAFE)
+                            bonusKind == TileBonusKind.BLAST -> Color(0xFFFED7AA)
                             else -> tileColor
                         }
                         val borderColor = when {
                             isActive -> Color.White
                             isHinted -> AmberGold
+                            bonusKind == TileBonusKind.GOLD_2X -> Color(0xFFD97706)
+                            bonusKind == TileBonusKind.TIME_PLUS -> Color(0xFF0891B2)
+                            bonusKind == TileBonusKind.BLAST -> CoralPrimary
                             else -> IndigoViolet.copy(alpha = 0.24f)
+                        }
+                        val powerShimmerScale = if (!isActive && bonusKind != TileBonusKind.NONE) {
+                            1f + (hintPulseAlpha - 0.35f) * 0.08f
+                        } else {
+                            1f
                         }
 
                         Box(
@@ -1607,8 +1812,8 @@ internal fun MegaCascadeGridCanvas(
                                     val bounce = landingBounce.value
                                     translationX = c * cellW
                                     translationY = animatedRow.value * cellH
-                                    scaleX = 1f + bounce * 0.08f
-                                    scaleY = 1f - bounce * 0.09f
+                                    scaleX = (1f + bounce * 0.08f) * powerShimmerScale
+                                    scaleY = (1f - bounce * 0.09f) * powerShimmerScale
                                 }
                                 .padding(tileMargin),
                             contentAlignment = Alignment.Center
@@ -1616,8 +1821,11 @@ internal fun MegaCascadeGridCanvas(
                             Surface(
                                 color = bgColor,
                                 shape = RoundedCornerShape(tileCorner),
-                                border = BorderStroke(if (isActive || isHinted) 1.5.dp else 1.dp, borderColor),
-                                shadowElevation = if (isActive) 4.dp else 1.dp,
+                                border = BorderStroke(
+                                    if (isActive || isHinted || bonusKind != TileBonusKind.NONE) 1.75.dp else 1.dp,
+                                    borderColor
+                                ),
+                                shadowElevation = if (isActive || bonusKind != TileBonusKind.NONE) 3.dp else 1.dp,
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 Box(
@@ -1629,8 +1837,47 @@ internal fun MegaCascadeGridCanvas(
                                         fontFamily = FredokaFontFamily,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = letterFontSize,
-                                        color = if (isActive) Color.White else Color(0xFF131B2E)
+                                        color = when {
+                                            isActive -> Color.White
+                                            bonusKind == TileBonusKind.GOLD_2X -> Color(0xFF78350F)
+                                            bonusKind == TileBonusKind.TIME_PLUS -> Color(0xFF155E75)
+                                            bonusKind == TileBonusKind.BLAST -> Color(0xFF9A3412)
+                                            else -> Color(0xFF131B2E)
+                                        }
                                     )
+                                    if (bonusKind != TileBonusKind.NONE) {
+                                        val badgeBg = when (bonusKind) {
+                                            TileBonusKind.GOLD_2X -> Color(0xFFD97706)
+                                            TileBonusKind.TIME_PLUS -> Color(0xFF0891B2)
+                                            TileBonusKind.BLAST -> CoralPrimary
+                                            TileBonusKind.NONE -> Color.Transparent
+                                        }
+                                        val badgeLabel = when (bonusKind) {
+                                            TileBonusKind.GOLD_2X -> "2x"
+                                            TileBonusKind.TIME_PLUS -> if (isUntimed) "★" else "+5"
+                                            TileBonusKind.BLAST -> "⚡"
+                                            TileBonusKind.NONE -> ""
+                                        }
+                                        Surface(
+                                            color = badgeBg,
+                                            shape = RoundedCornerShape(4.dp),
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(1.5.dp)
+                                        ) {
+                                            Text(
+                                                text = badgeLabel,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = if (cols >= 11) 6.5.sp else 7.5.sp,
+                                                lineHeight = 8.sp,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 2.5.dp, vertical = 0.5.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2153,6 +2400,57 @@ private fun RoundSummaryContent(
                         value = "${session.boardsCleared}",
                         accent = EmeraldTertiary
                     )
+                }
+            }
+        }
+
+        if (session.powerTilesTriggeredCount > 0 || session.maxComboReached >= 2 || session.bonusSecondsEarnedInSession > 0) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+            ) {
+                if (session.maxComboReached >= 2) {
+                    Surface(
+                        color = CoralPrimary.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text(
+                            text = "Peak Streak ${session.maxComboReached}x",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = CoralPrimary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+                if (session.powerTilesTriggeredCount > 0) {
+                    Surface(
+                        color = IndigoViolet.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text(
+                            text = "${session.powerTilesTriggeredCount} Power Tiles",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = IndigoViolet,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+                if (session.bonusSecondsEarnedInSession > 0) {
+                    Surface(
+                        color = CobaltSecondary.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text(
+                            text = "+${session.bonusSecondsEarnedInSession}s Added",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = CobaltSecondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
                 }
             }
         }

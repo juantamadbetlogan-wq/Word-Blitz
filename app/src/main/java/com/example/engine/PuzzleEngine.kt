@@ -7,6 +7,7 @@ import com.example.model.MegaCollapseResult
 import com.example.model.MegaTile
 import com.example.model.PlacedWord
 import com.example.model.PoppedTileInfo
+import com.example.model.TileBonusKind
 import com.example.model.WordCategory
 import com.example.model.WordSearchBoard
 import com.example.model.megaWordCountForGridSize
@@ -149,7 +150,9 @@ class PuzzleEngine(context: Context? = null) {
         alreadyFoundWords: Set<String> = emptySet(),
         seed: Long = System.nanoTime(),
         availableTopics: List<WordCategory> = WordCategory.starterTopics,
-        poppedColorIndex: Int = 0
+        poppedColorIndex: Int = 0,
+        expandBlastTiles: Boolean = false,
+        spawnPowerTile: TileBonusKind? = null
     ): MegaCollapseResult {
         val rows = currentBoard.rows
         val cols = currentBoard.cols
@@ -166,6 +169,37 @@ class PuzzleEngine(context: Context? = null) {
             rowChars.map { ch -> MegaTile(id = nextTileId.getAndIncrement(), char = ch, dropRows = 0) }
         }
 
+        val triggeredPowers = mutableListOf<TileBonusKind>()
+        val blastCenters = mutableListOf<GridCell>()
+        poppedCells.forEach { cell ->
+            if (cell.row in 0 until rows && cell.col in 0 until cols) {
+                val kind = oldTiles[cell.row][cell.col].bonusKind
+                if (kind != TileBonusKind.NONE) {
+                    triggeredPowers.add(kind)
+                    if (kind == TileBonusKind.BLAST) {
+                        blastCenters.add(cell)
+                    }
+                }
+            }
+        }
+        val effectivePoppedCells = if (expandBlastTiles && blastCenters.isNotEmpty()) {
+            val expanded = poppedCells.toMutableSet()
+            blastCenters.forEach { center ->
+                for (dr in -1..1) {
+                    for (dc in -1..1) {
+                        val nr = center.row + dr
+                        val nc = center.col + dc
+                        if (nr in 0 until rows && nc in 0 until cols) {
+                            expanded.add(GridCell(nr, nc))
+                        }
+                    }
+                }
+            }
+            expanded
+        } else {
+            poppedCells
+        }
+
         val poppedTiles = mutableListOf<PoppedTileInfo>()
 
         // 1. Remove popped tiles and drop surviving tiles down via gravity (keeping tile IDs!)
@@ -176,7 +210,7 @@ class PuzzleEngine(context: Context? = null) {
             for (r in 0 until rows) {
                 val cell = GridCell(r, c)
                 val oldTile = oldTiles[r][c]
-                if (cell !in poppedCells) {
+                if (cell !in effectivePoppedCells) {
                     surviving.add(oldTile.copy(dropRows = 0))
                 } else {
                     poppedTiles.add(
@@ -185,7 +219,8 @@ class PuzzleEngine(context: Context? = null) {
                             row = r,
                             col = c,
                             char = oldTile.char,
-                            colorIndex = poppedColorIndex
+                            colorIndex = poppedColorIndex,
+                            bonusKind = oldTile.bonusKind
                         )
                     )
                 }
@@ -265,8 +300,9 @@ class PuzzleEngine(context: Context? = null) {
             )
             return MegaCollapseResult(
                 board = reshuffled,
-                poppedCells = poppedCells.toList(),
+                poppedCells = effectivePoppedCells.toList(),
                 poppedTiles = poppedTiles,
+                triggeredPowerKinds = triggeredPowers.distinct(),
                 didReshuffle = true
             )
         }
@@ -278,6 +314,15 @@ class PuzzleEngine(context: Context? = null) {
             .mapIndexed { idx, placed -> placed.copy(colorIndex = idx) }
             .sortedBy { it.word }
 
+        injectPowerTileIfNeeded(
+            matrix = matrix,
+            activeWords = orderedWords,
+            rows = rows,
+            cols = cols,
+            rng = rng,
+            requestedKind = spawnPowerTile
+        )
+
         val updatedTileGrid = matrix.map { rowArr -> rowArr.map { it!! } }
         val updatedCharGrid = updatedTileGrid.map { rowTiles -> rowTiles.map { it.char } }
         val nextBoard = currentBoard.copy(
@@ -288,8 +333,9 @@ class PuzzleEngine(context: Context? = null) {
         )
         return MegaCollapseResult(
             board = nextBoard,
-            poppedCells = poppedCells.toList(),
+            poppedCells = effectivePoppedCells.toList(),
             poppedTiles = poppedTiles,
+            triggeredPowerKinds = triggeredPowers.distinct(),
             didReshuffle = false
         )
     }
@@ -299,15 +345,47 @@ class PuzzleEngine(context: Context? = null) {
         matchedWord: PlacedWord,
         alreadyFoundWords: List<PlacedWord>,
         seed: Long = System.nanoTime(),
-        availableTopics: List<WordCategory> = WordCategory.starterTopics
+        availableTopics: List<WordCategory> = WordCategory.starterTopics,
+        expandBlastTiles: Boolean = false,
+        spawnPowerTile: TileBonusKind? = null
     ): MegaCollapseResult {
         val rows = currentBoard.rows
         val cols = currentBoard.cols
         val rng = Random(seed)
-        val poppedCells = matchedWord.cells().toSet()
+        val matchedCells = matchedWord.cells().toSet()
 
         val oldTiles = currentBoard.tileGrid ?: currentBoard.grid.map { rowChars ->
             rowChars.map { ch -> MegaTile(id = nextTileId.getAndIncrement(), char = ch, dropRows = 0) }
+        }
+        val triggeredPowers = mutableListOf<TileBonusKind>()
+        val blastCenters = mutableListOf<GridCell>()
+        matchedCells.forEach { cell ->
+            if (cell.row in 0 until rows && cell.col in 0 until cols) {
+                val kind = oldTiles[cell.row][cell.col].bonusKind
+                if (kind != TileBonusKind.NONE) {
+                    triggeredPowers.add(kind)
+                    if (kind == TileBonusKind.BLAST) {
+                        blastCenters.add(cell)
+                    }
+                }
+            }
+        }
+        val poppedCells = if (expandBlastTiles && blastCenters.isNotEmpty()) {
+            val expanded = matchedCells.toMutableSet()
+            blastCenters.forEach { center ->
+                for (dr in -1..1) {
+                    for (dc in -1..1) {
+                        val nr = center.row + dr
+                        val nc = center.col + dc
+                        if (nr in 0 until rows && nc in 0 until cols) {
+                            expanded.add(GridCell(nr, nc))
+                        }
+                    }
+                }
+            }
+            expanded
+        } else {
+            matchedCells
         }
         val poppedTiles = mutableListOf<PoppedTileInfo>()
 
@@ -328,7 +406,8 @@ class PuzzleEngine(context: Context? = null) {
                             row = r,
                             col = c,
                             char = oldTile.char,
-                            colorIndex = matchedWord.colorIndex
+                            colorIndex = matchedWord.colorIndex,
+                            bonusKind = oldTile.bonusKind
                         )
                     )
                 }
@@ -367,6 +446,7 @@ class PuzzleEngine(context: Context? = null) {
                 board = nextBoard,
                 poppedCells = poppedCells.toList(),
                 poppedTiles = poppedTiles,
+                triggeredPowerKinds = triggeredPowers.distinct(),
                 didReshuffle = false
             )
         }
@@ -476,9 +556,19 @@ class PuzzleEngine(context: Context? = null) {
             }
         }
 
+        val unfoundRemaining = resolvedRemaining.values.toList()
+        injectPowerTileIfNeeded(
+            matrix = matrix,
+            activeWords = unfoundRemaining,
+            rows = rows,
+            cols = cols,
+            rng = rng,
+            requestedKind = spawnPowerTile
+        )
+
         val updatedTileGrid = matrix.map { rowArr -> rowArr.map { it!! } }
         val updatedCharGrid = updatedTileGrid.map { rowTiles -> rowTiles.map { it.char } }
-        val finalPlacedWords = (alreadyFoundWords + resolvedRemaining.values).sortedBy { it.word }
+        val finalPlacedWords = (alreadyFoundWords + unfoundRemaining).sortedBy { it.word }
         val nextBoard = currentBoard.copy(
             grid = updatedCharGrid,
             placedWords = finalPlacedWords,
@@ -489,8 +579,136 @@ class PuzzleEngine(context: Context? = null) {
             board = nextBoard,
             poppedCells = poppedCells.toList(),
             poppedTiles = poppedTiles,
+            triggeredPowerKinds = triggeredPowers.distinct(),
             didReshuffle = false
         )
+    }
+
+    fun remixBoard(
+        currentBoard: WordSearchBoard,
+        alreadyFoundWords: List<PlacedWord> = emptyList(),
+        isMegaMode: Boolean = false,
+        seed: Long = System.nanoTime(),
+        availableTopics: List<WordCategory> = WordCategory.starterTopics
+    ): WordSearchBoard {
+        val rng = Random(seed)
+        val rows = currentBoard.rows
+        val cols = currentBoard.cols
+        val poolTopics = availableTopics.ifEmpty { WordCategory.starterTopics }
+        if (isMegaMode) {
+            return generateMegaBoard(
+                category = currentBoard.category,
+                gridSize = rows,
+                targetWordCount = megaWordCountForGridSize(rows),
+                seed = seed,
+                availableTopics = poolTopics
+            ).copy(
+                boardId = currentBoard.boardId,
+                collapseGeneration = currentBoard.collapseGeneration + 1L
+            )
+        }
+
+        val foundByName = alreadyFoundWords.associateBy { it.word }
+        val remainingTargets = currentBoard.placedWords.filter { it.word !in foundByName }
+        val grid = Array(rows) { CharArray(cols) { EMPTY } }
+        val rePlaced = mutableListOf<PlacedWord>()
+        for (target in remainingTargets.shuffled(rng)) {
+            val placed = tryPlaceWord(target.word, grid, rows, cols, rng, target.colorIndex)
+            if (placed != null) {
+                rePlaced.add(placed)
+            }
+        }
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                if (grid[r][c] == EMPTY) {
+                    grid[r][c] = WEIGHTED_ALPHABET[rng.nextInt(WEIGHTED_ALPHABET.length)]
+                }
+            }
+        }
+        val powerMap = assignInitialPowerTiles(rePlaced, rows, cols, rng)
+        val charGrid = grid.map { it.toList() }
+        val tileGrid = charGrid.mapIndexed { r, rowChars ->
+            rowChars.mapIndexed { c, ch ->
+                MegaTile(
+                    id = nextTileId.getAndIncrement(),
+                    char = ch,
+                    dropRows = rows,
+                    bonusKind = powerMap[GridCell(r, c)] ?: TileBonusKind.NONE
+                )
+            }
+        }
+        return currentBoard.copy(
+            grid = charGrid,
+            placedWords = (alreadyFoundWords + rePlaced).sortedBy { it.word },
+            tileGrid = tileGrid,
+            collapseGeneration = currentBoard.collapseGeneration + 1L
+        )
+    }
+
+    private fun injectPowerTileIfNeeded(
+        matrix: Array<Array<MegaTile?>>,
+        activeWords: List<PlacedWord>,
+        rows: Int,
+        cols: Int,
+        rng: Random,
+        requestedKind: TileBonusKind?
+    ) {
+        if (activeWords.isEmpty()) return
+        var existingPowerCount = 0
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                if ((matrix[r][c]?.bonusKind ?: TileBonusKind.NONE) != TileBonusKind.NONE) {
+                    existingPowerCount++
+                }
+            }
+        }
+        val chosenKind = requestedKind ?: if (existingPowerCount < 2 && rng.nextInt(100) < 60) {
+            val choices = listOf(TileBonusKind.GOLD_2X, TileBonusKind.TIME_PLUS, TileBonusKind.BLAST)
+            choices[rng.nextInt(choices.size)]
+        } else {
+            null
+        }
+        if (chosenKind == null) return
+
+        val candidateCells = activeWords
+            .shuffled(rng)
+            .flatMap { pw ->
+                val cells = pw.cells()
+                if (cells.size >= 3) listOf(cells[cells.size / 2]) + cells else cells
+            }
+            .distinct()
+        val targetCell = candidateCells.firstOrNull { cell ->
+            matrix[cell.row][cell.col]?.bonusKind == TileBonusKind.NONE
+        } ?: return
+        val tile = matrix[targetCell.row][targetCell.col] ?: return
+        matrix[targetCell.row][targetCell.col] = tile.copy(bonusKind = chosenKind)
+    }
+
+    private fun assignInitialPowerTiles(
+        placedWords: List<PlacedWord>,
+        rows: Int,
+        cols: Int,
+        rng: Random
+    ): Map<GridCell, TileBonusKind> {
+        if (placedWords.isEmpty()) return emptyMap()
+        val desiredKinds = listOf(
+            TileBonusKind.GOLD_2X,
+            TileBonusKind.BLAST,
+            TileBonusKind.TIME_PLUS
+        )
+        val result = LinkedHashMap<GridCell, TileBonusKind>()
+        val shuffledWords = placedWords.shuffled(rng)
+        var kindIdx = 0
+        for (pw in shuffledWords) {
+            if (kindIdx >= desiredKinds.size) break
+            val cells = pw.cells().filter { it.row in 0 until rows && it.col in 0 until cols }
+            val midCell = cells.getOrNull(cells.size / 2) ?: continue
+            if (midCell !in result) {
+                result[midCell] = desiredKinds[kindIdx]
+                kindIdx++
+            }
+        }
+        return result
     }
 
     private fun tryPlaceWordAvoidingProtected(
@@ -753,13 +971,16 @@ class PuzzleEngine(context: Context? = null) {
             }
         }
 
+        val sortedPlaced = placedWords.sortedBy { it.word }
+        val powerMap = assignInitialPowerTiles(sortedPlaced, rows, cols, rng)
         val charGrid = grid.map { row -> row.toList() }
-        val tileGrid = charGrid.map { rowChars ->
-            rowChars.map { ch ->
+        val tileGrid = charGrid.mapIndexed { r, rowChars ->
+            rowChars.mapIndexed { c, ch ->
                 MegaTile(
                     id = nextTileId.getAndIncrement(),
                     char = ch,
-                    dropRows = rows
+                    dropRows = rows,
+                    bonusKind = powerMap[GridCell(r, c)] ?: TileBonusKind.NONE
                 )
             }
         }
@@ -770,7 +991,7 @@ class PuzzleEngine(context: Context? = null) {
             rows = rows,
             cols = cols,
             grid = charGrid,
-            placedWords = placedWords.sortedBy { it.word },
+            placedWords = sortedPlaced,
             challengeDate = challengeDate,
             tileGrid = tileGrid,
             collapseGeneration = 1L
