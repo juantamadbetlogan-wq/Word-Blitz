@@ -3,6 +3,7 @@ package com.example
 import android.app.Activity
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
@@ -33,6 +34,7 @@ import com.example.ui.screens.AuthGateScreen
 import com.example.ui.screens.GamePlayScreen
 import com.example.ui.screens.HomeHubScreen
 import com.example.ui.screens.WelcomeScreen
+import com.example.ui.screens.WordSearchLoadingScreen
 import com.example.ui.theme.WordRushTheme
 import com.example.util.AdManager
 import com.example.util.BackgroundMusicPlayer
@@ -44,6 +46,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -79,57 +82,79 @@ fun WordRushApp() {
     val isOnline by networkMonitor.isOnline.collectAsStateWithLifecycle()
 
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    var isOfflineGuestMode by rememberSaveable { mutableStateOf(false) }
+    var showSplash by rememberSaveable { mutableStateOf(true) }
+    var showAuthGate by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
             currentUser = auth.currentUser
             if (auth.currentUser != null) {
-                isOfflineGuestMode = false
+                showAuthGate = false
             }
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
-    // Attempt silent Google auto sign-in once on launch
+    // Attempt silent Google auto sign-in while showing the Word Search loading screen
     LaunchedEffect(Unit) {
         val credentialManager = CredentialManager.create(context)
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
-            onAuthSuccess = { currentUser = Firebase.auth.currentUser },
-            onUnauthenticated = { /* Wait on AuthGate or Offline choice */ },
+            onAuthSuccess = {
+                currentUser = Firebase.auth.currentUser
+                showAuthGate = false
+            },
+            onUnauthenticated = { /* Enter ready-to-play main hub directly */ },
             scope = scope
         )
+        delay(1050L)
+        showSplash = false
     }
 
-    when (hasSeenWelcome) {
-        null -> return
-        false -> {
-            WelcomeScreen(
-                onContinue = {
-                    scope.launch {
-                        localGameStore.markWelcomeSeen()
-                    }
-                }
-            )
-            return
+    // Keep first launch straightforward: dismiss initial tutorial flag during splash
+    LaunchedEffect(showSplash, hasSeenWelcome) {
+        if (showSplash && hasSeenWelcome == false) {
+            localGameStore.markWelcomeSeen()
         }
-        true -> Unit
+    }
+
+    if (showSplash || hasSeenWelcome == null) {
+        WordSearchLoadingScreen()
+        return
+    }
+
+    if (hasSeenWelcome == false) {
+        BackHandler {
+            scope.launch { localGameStore.markWelcomeSeen() }
+        }
+        WelcomeScreen(
+            onContinue = {
+                scope.launch {
+                    localGameStore.markWelcomeSeen()
+                }
+            }
+        )
+        return
     }
 
     val user = currentUser
-    if (user == null && !isOfflineGuestMode) {
+    if (user == null && showAuthGate) {
+        BackHandler {
+            showAuthGate = false
+        }
         AuthGateScreen(
             isOnline = isOnline,
             onAuthSuccess = {
                 currentUser = Firebase.auth.currentUser
+                showAuthGate = false
             },
             onContinueOffline = {
-                isOfflineGuestMode = true
+                showAuthGate = false
             },
             onShowTutorial = {
+                showAuthGate = false
                 scope.launch {
                     localGameStore.resetWelcomeForTutorial()
                 }
@@ -166,13 +191,13 @@ fun WordRushApp() {
                 isSignedIn = true,
                 onRequestSignInFromGuest = {},
                 onSignedOut = {
-                    isOfflineGuestMode = false
+                    showAuthGate = false
                     currentUser = null
                 }
             )
         }
     } else {
-        // Offline Guest mode — zero Firestore access
+        // Offline Guest mode — zero Firestore access, straightforward immediate play
         key("offline_guest") {
             val vm: WordRushViewModel = viewModel(
                 key = "offline_guest",
@@ -197,7 +222,7 @@ fun WordRushApp() {
                 viewModel = vm,
                 adManager = adManager,
                 isSignedIn = false,
-                onRequestSignInFromGuest = { isOfflineGuestMode = false },
+                onRequestSignInFromGuest = { showAuthGate = true },
                 onSignedOut = {}
             )
         }

@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,17 +28,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.automirrored.rounded.Login
+import androidx.compose.material.icons.automirrored.rounded.MenuOpen
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Leaderboard
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.MusicOff
@@ -55,14 +58,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -72,6 +72,8 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -117,6 +119,7 @@ import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CobaltSecondary
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.EmeraldTertiary
+import com.example.ui.theme.FredokaFontFamily
 import com.example.ui.theme.IndigoViolet
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.viewmodel.WordRushViewModel
@@ -169,50 +172,37 @@ fun HomeHubScreen(
         Triple("Profile", Icons.Rounded.Person, "nav_profile")
     )
 
+    var isSidePanelExpanded by rememberSaveable { mutableStateOf(false) }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
+        val isWideScreen = maxWidth >= 680.dp
 
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
-            contentWindowInsets = WindowInsets.safeDrawing,
-            bottomBar = {
-                if (!useRail) {
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                        navItems.forEachIndexed { index, (label, icon, tag) ->
-                            NavigationBarItem(
-                                selected = selectedTab == index,
-                                onClick = { selectedTab = index },
-                                icon = { Icon(icon, contentDescription = label) },
-                                label = { Text(label) },
-                                modifier = Modifier.testTag(tag)
-                            )
-                        }
-                    }
-                }
-            }
+            contentWindowInsets = WindowInsets.safeDrawing
         ) { innerPadding ->
             Row(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (useRail) {
-                    NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxHeight()
-                    ) {
-                        Spacer(modifier = Modifier.height(24.dp))
-                        navItems.forEachIndexed { index, (label, icon, tag) ->
-                            NavigationRailItem(
-                                selected = selectedTab == index,
-                                onClick = { selectedTab = index },
-                                icon = { Icon(icon, contentDescription = label) },
-                                label = { Text(label) },
-                                modifier = Modifier.testTag(tag)
-                            )
-                        }
-                    }
-                }
+                LeftSidePanel(
+                    navItems = navItems,
+                    selectedTab = selectedTab,
+                    expanded = isSidePanelExpanded || isWideScreen,
+                    showCollapseToggle = !isWideScreen,
+                    avatarId = localStats.avatarId,
+                    isSignedIn = isSignedIn,
+                    onToggleExpanded = { isSidePanelExpanded = !isSidePanelExpanded },
+                    onSelectTab = { selectedTab = it },
+                    onSignInClick = onRequestSignInFromGuest,
+                    onHelpClick = { viewModel.replayWelcomeTutorial() }
+                )
+
+                VerticalDivider(
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                )
 
                 Box(
                     modifier = Modifier
@@ -256,7 +246,6 @@ fun HomeHubScreen(
                                     selectedCategory = selectedCategory,
                                     onWatchCoinsAd = onWatchCoinsAd,
                                     onOpenLeaderboardForChallenges = { selectedTab = 1 },
-                                    onOpenProfileForAvatar = { selectedTab = 2 },
                                     modifier = contentModifier
                                 )
                                 1 -> LeaderboardTab(
@@ -416,7 +405,6 @@ private fun PlayHubTab(
     selectedCategory: WordCategory,
     onWatchCoinsAd: () -> Unit,
     onOpenLeaderboardForChallenges: () -> Unit,
-    onOpenProfileForAvatar: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val profileData = (cloudProfile as? UiState.Success)?.data
@@ -443,61 +431,42 @@ private fun PlayHubTab(
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 18.dp)
+            .padding(horizontal = 14.dp, vertical = 14.dp)
     ) {
-        // Header Row with Avatar, Title, Coin Wallet, and Audio/Help controls
+        // Compact Header Row with Title, Sync Status, Coin Wallet, and Audio controls
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable { onOpenProfileForAvatar() }
-                        .testTag("home_avatar_button")
-                ) {
-                    PlayerAvatar(
-                        avatarId = localStats.avatarId,
-                        contentDescription = "Your profile avatar",
-                        size = 44.dp,
-                        borderColor = CobaltSecondary.copy(alpha = 0.55f),
-                        borderWidth = 2.dp
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (isOnline && isSignedIn) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
+                        contentDescription = null,
+                        tint = if (isOnline && isSignedIn) EmeraldTertiary else AmberGold,
+                        modifier = Modifier.size(13.dp)
                     )
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = MaterialTheme.colorScheme.onBackground,
+                        text = when {
+                            isOnline && isSignedIn -> "Online Synced"
+                            isSignedIn -> "Offline • Queued"
+                            else -> "Offline Mode"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = if (isOnline && isSignedIn) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
-                            contentDescription = null,
-                            tint = if (isOnline && isSignedIn) EmeraldTertiary else AmberGold,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = when {
-                                isOnline && isSignedIn -> "Online Synced"
-                                isSignedIn -> "Offline • Queued"
-                                else -> "Offline Mode"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                 }
             }
 
@@ -512,21 +481,21 @@ private fun PlayHubTab(
                         .testTag("home_coins_badge")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.MonetizationOn,
                             contentDescription = "Coins",
                             tint = AmberGold,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "${localStats.coins}",
                             fontFamily = JetBrainsMonoFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             softWrap = false
@@ -552,16 +521,6 @@ private fun PlayHubTab(
                         imageVector = if (soundEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
                         contentDescription = if (soundEnabled) "Mute sound effects and voice" else "Enable sound effects and voice",
                         tint = if (soundEnabled) CobaltSecondary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                IconButton(
-                    onClick = { viewModel.replayWelcomeTutorial() },
-                    modifier = Modifier.testTag("open_tutorial_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
-                        contentDescription = "How to Play",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -668,21 +627,37 @@ private fun PlayHubTab(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    Text(
-                        text = stringResource(R.string.daily_challenge_title),
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = Color.White
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = if (completedDailyToday) {
-                            "Completed today! Replay to sharpen your score."
-                        } else {
-                            "Shared daily word search grid worldwide. Keep your streak alive!"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.88f)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.daily_challenge_title),
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = Color.White
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = if (completedDailyToday) {
+                                    "Completed today! Replay to beat your score."
+                                } else {
+                                    "Shared daily word search grid worldwide!"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.9f)
+                            )
+                        }
+
+                        ModeWordTilePreview(
+                            word = "WORD",
+                            accentColor = AmberGold,
+                            badgeText = "DAILY",
+                            darkSurface = true,
+                            modifier = Modifier.testTag("daily_word_tile_preview")
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(14.dp))
 
@@ -883,59 +858,45 @@ private fun PlayHubTab(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(EmeraldTertiary.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AllInclusive,
-                                contentDescription = null,
-                                tint = EmeraldTertiary
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Solo Category Mode",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "Unlimited levels • No time limit",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                    ModeWordTilePreview(
+                        word = soloPreviewWordForCategory(selectedCategory),
+                        accentColor = EmeraldTertiary,
+                        badgeText = "SOLO",
+                        modifier = Modifier.testTag("solo_word_tile_preview")
+                    )
 
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    Surface(
-                        color = EmeraldTertiary.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(50)
-                    ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Best $bestSolo",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = EmeraldTertiary,
-                            fontWeight = FontWeight.Bold,
+                            text = "Solo Category Mode",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            overflow = TextOverflow.Ellipsis
                         )
+                        Text(
+                            text = "Unlimited levels • No timer",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Surface(
+                            color = EmeraldTertiary.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(
+                                text = "Best $bestSolo",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = EmeraldTertiary,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                            )
+                        }
                     }
                 }
 
@@ -1004,31 +965,31 @@ private fun PlayHubTab(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(18.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(CoralPrimary.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bolt,
-                            contentDescription = null,
-                            tint = CoralPrimary
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ModeWordTilePreview(
+                        word = "RUSH",
+                        accentColor = CoralPrimary,
+                        badgeText = "2x",
+                        modifier = Modifier.testTag("time_killer_word_tile_preview")
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = stringResource(R.string.time_killer_title),
                             style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "Timed hunt • ${selectedCategory.displayName}",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1499,59 +1460,44 @@ private fun MegaGridModeCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(IndigoViolet.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GridOn,
-                            contentDescription = null,
-                            tint = IndigoViolet
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Mega Grid ($gridLabel)",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "$gridLabel collapsing tiles • ${gridSpec.targetWordCount} active words",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                Surface(
-                    color = IndigoViolet.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(50)
-                ) {
+                ModeWordTilePreview(
+                    word = "MEGA",
+                    accentColor = IndigoViolet,
+                    badgeText = "⚡",
+                    modifier = Modifier.testTag("mega_word_tile_preview")
+                )
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (bestWordsMega > 0) "Best ${bestWordsMega}w" else gridLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = IndigoViolet,
-                        fontWeight = FontWeight.Bold,
+                        text = "Mega Grid ($gridLabel)",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        overflow = TextOverflow.Ellipsis
                     )
+                    Text(
+                        text = "$gridLabel cascade • ${gridSpec.targetWordCount} words",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Surface(
+                        color = IndigoViolet.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text(
+                            text = if (bestWordsMega > 0) "Best ${bestWordsMega}w" else gridLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = IndigoViolet,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                        )
+                    }
                 }
             }
 
@@ -1839,6 +1785,383 @@ private fun MegaGridLivePreview(
                         cornerRadius = corner
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LeftSidePanel(
+    navItems: List<Triple<String, androidx.compose.ui.graphics.vector.ImageVector, String>>,
+    selectedTab: Int,
+    expanded: Boolean,
+    showCollapseToggle: Boolean,
+    avatarId: String,
+    isSignedIn: Boolean,
+    onToggleExpanded: () -> Unit,
+    onSelectTab: (Int) -> Unit,
+    onSignInClick: () -> Unit,
+    onHelpClick: () -> Unit
+) {
+    val panelWidth by animateDpAsState(
+        targetValue = if (expanded) 168.dp else 72.dp,
+        animationSpec = tween(durationMillis = 200),
+        label = "leftPanelWidth"
+    )
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 2.dp,
+        modifier = Modifier
+            .width(panelWidth)
+            .fillMaxHeight()
+            .testTag("left_side_panel")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 12.dp),
+            horizontalAlignment = if (expanded) Alignment.Start else Alignment.CenterHorizontally
+        ) {
+            if (showCollapseToggle) {
+                IconButton(
+                    onClick = onToggleExpanded,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("left_panel_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (expanded) Icons.AutoMirrored.Rounded.MenuOpen else Icons.Rounded.Menu,
+                        contentDescription = if (expanded) "Collapse side menu" else "Expand side menu",
+                        tint = CobaltSecondary
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+
+            // Profile avatar shortcut
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { onSelectTab(2) }
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .testTag("home_avatar_button")
+            ) {
+                PlayerAvatar(
+                    avatarId = avatarId,
+                    contentDescription = "Open Profile",
+                    size = 38.dp,
+                    borderColor = CobaltSecondary.copy(alpha = 0.5f),
+                    borderWidth = 1.5.dp
+                )
+                if (expanded) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isSignedIn) "Synced" else "Guest",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Primary 3 navigation items moved from bottom bar to Left Side Panel
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = if (expanded) Alignment.Start else Alignment.CenterHorizontally
+            ) {
+                navItems.forEachIndexed { index, (label, icon, tag) ->
+                    val selected = selectedTab == index
+                    val activeColor = when (index) {
+                        0 -> CoralPrimary
+                        1 -> CobaltSecondary
+                        else -> IndigoViolet
+                    }
+                    Surface(
+                        color = if (selected) activeColor.copy(alpha = 0.16f) else Color.Transparent,
+                        shape = RoundedCornerShape(14.dp),
+                        border = if (selected) BorderStroke(1.dp, activeColor.copy(alpha = 0.45f)) else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onSelectTab(index) }
+                            .minimumInteractiveComponentSize()
+                            .testTag(tag)
+                    ) {
+                        if (expanded) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = label,
+                                    tint = if (selected) activeColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) activeColor else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = label,
+                                    tint = if (selected) activeColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = if (label == "Leaderboard") "Ranks" else label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) activeColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            if (!isSignedIn) {
+                Surface(
+                    color = CobaltSecondary.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSignInClick() }
+                        .minimumInteractiveComponentSize()
+                        .testTag("left_panel_signin_button")
+                ) {
+                    if (expanded) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Login,
+                                contentDescription = "Sign in with Google",
+                                tint = CobaltSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Sign In",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = CobaltSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Login,
+                                contentDescription = "Sign in with Google",
+                                tint = CobaltSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Sign In",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = CobaltSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onHelpClick() }
+                    .minimumInteractiveComponentSize()
+                    .testTag("left_panel_help_button")
+            ) {
+                if (expanded) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                            contentDescription = "How to Play",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "How to Play",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                            contentDescription = "How to Play",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Guide",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 9.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun soloPreviewWordForCategory(category: WordCategory): String = when (category) {
+    WordCategory.ANIMALS -> "LION"
+    WordCategory.GEOGRAPHY -> "PEAK"
+    WordCategory.FOOD -> "CAKE"
+    WordCategory.SPACE -> "STAR"
+    WordCategory.MUSIC -> "JAZZ"
+    WordCategory.SPORTS -> "GOAL"
+    WordCategory.SCIENCE -> "ATOM"
+    WordCategory.BIOLOGY -> "CELL"
+    WordCategory.CHEMISTRY -> "GOLD"
+    WordCategory.MATH -> "MATH"
+    WordCategory.POLITICS -> "VOTE"
+    WordCategory.HISTORY -> "KING"
+    WordCategory.ALL -> "SOLO"
+}
+
+@Composable
+private fun ModeWordTilePreview(
+    word: String,
+    accentColor: Color,
+    badgeText: String,
+    darkSurface: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val clean = word.uppercase().take(4).padEnd(4, 'S')
+    val fillerRows = listOf(
+        listOf('A', 'T', 'E', 'M'),
+        clean.toList(),
+        listOf('N', 'P', 'X', 'L'),
+        listOf('C', 'B', 'K', 'Z')
+    )
+    Surface(
+        color = if (darkSurface) Color.White.copy(alpha = 0.16f) else accentColor.copy(alpha = 0.10f),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (darkSurface) Color.White.copy(alpha = 0.35f) else accentColor.copy(alpha = 0.45f)
+        ),
+        modifier = modifier.size(72.dp)
+    ) {
+        Box(modifier = Modifier.fillMaxSize().padding(4.dp)) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                fillerRows.forEachIndexed { r, rowChars ->
+                    val isWordRow = r == 1
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        rowChars.forEachIndexed { c, ch ->
+                            val isPowerCorner = r == 0 && c == 3
+                            val tileBg = when {
+                                isWordRow -> accentColor
+                                isPowerCorner -> AmberGold.copy(alpha = 0.85f)
+                                darkSurface -> Color.White.copy(alpha = 0.88f)
+                                else -> Color.White
+                            }
+                            Surface(
+                                color = tileBg,
+                                shape = RoundedCornerShape(3.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = ch.toString(),
+                                        fontFamily = FredokaFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 8.sp,
+                                        lineHeight = 9.sp,
+                                        color = if (isWordRow) Color.White else Color(0xFF131B2E)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                color = if (darkSurface) Color.White else accentColor,
+                shape = RoundedCornerShape(4.dp),
+                modifier = Modifier.align(Alignment.BottomEnd)
+            ) {
+                Text(
+                    text = badgeText,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 7.sp,
+                    lineHeight = 8.sp,
+                    color = if (darkSurface) IndigoViolet else Color.White,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                )
             }
         }
     }

@@ -33,6 +33,7 @@ import com.example.model.defaultHintsForMode
 import com.example.model.megaGridSpecForDuration
 import com.example.util.AvatarCatalog
 import com.example.util.BackgroundMusicPlayer
+import com.example.util.MusicTrack
 import com.example.util.SoundEffects
 import com.example.util.VoiceCoach
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -424,6 +425,7 @@ class WordRushViewModel(
     fun selectTimeKillerMode(mode: GameMode) {
         if (mode == GameMode.TIME_KILLER_45S || mode == GameMode.TIME_KILLER_2M || mode == GameMode.TIME_KILLER_5M) {
             _selectedTimeKillerMode.value = mode
+            backgroundMusicPlayer?.setTrackForMode(mode)
         }
     }
 
@@ -551,6 +553,7 @@ class WordRushViewModel(
             boardIndex = 0,
             durationSeconds = duration
         )
+        backgroundMusicPlayer?.setTrackForMode(mode)
         _activeSession.value = GameSessionState(
             mode = mode,
             category = effectiveCategory,
@@ -597,6 +600,7 @@ class WordRushViewModel(
             boardIndex = 0
         )
         soundEffects.playBoardCleared()
+        backgroundMusicPlayer?.setTrackForMode(challengeMode)
         _activeSession.value = GameSessionState(
             mode = challengeMode,
             category = effectiveCategory,
@@ -641,6 +645,7 @@ class WordRushViewModel(
         )
         val duration = challenge.durationSeconds.toInt().coerceIn(30, 300)
         soundEffects.playBoardCleared()
+        backgroundMusicPlayer?.setTrackForMode(challengeMode)
         _activeSession.value = GameSessionState(
             mode = challengeMode,
             category = category,
@@ -1665,6 +1670,7 @@ class WordRushViewModel(
     fun dismissSession() {
         timerJob?.cancel()
         boardTransitionJob?.cancel()
+        backgroundMusicPlayer?.setTrack(MusicTrack.HOME_CHILL)
         _activeSession.value = null
     }
 

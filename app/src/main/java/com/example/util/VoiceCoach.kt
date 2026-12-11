@@ -28,46 +28,46 @@ class VoiceCoach(context: Context) {
     private var lastMistakeSpokenAtMs: Long = 0L
 
     private val streak1Phrases = listOf(
-        "Good!",
-        "Nice!",
-        "Sweet!",
-        "Got it!",
-        "Well done!"
+        "Ooh, shiny!",
+        "Yum, word!",
+        "Boom, got it!",
+        "So quick!",
+        "Nailed it!"
     )
 
     private val streak2Phrases = listOf(
-        "Great!",
-        "Awesome!",
-        "Sharp eyes!",
-        "Keep going!"
+        "Whoa, turbo!",
+        "Cheeky swipe!",
+        "Smarty pants!",
+        "Zoom zoom!"
     )
 
     private val streak3Phrases = listOf(
-        "Superb!",
-        "Fantastic!",
-        "Brilliant!",
-        "You're on fire!"
+        "Stop it, genius!",
+        "Chipmunk power!",
+        "Brain on fire!",
+        "Whoa, unstoppable!"
     )
 
     private val megaPhrases = listOf(
-        "Spectacular!",
-        "Unbelievable!",
-        "Magnificent!",
-        "Word master!"
+        "Mega brain alert!",
+        "Wait, are you a wizard?!",
+        "Supersonic word ninja!",
+        "Save some words for us!"
     )
 
     private val clearPhrases = listOf(
-        "Level cleared! Awesome job!",
-        "Board complete! Fantastic!",
-        "Way to go! Next puzzle!"
+        "Boom! Board demolished!",
+        "All gone! Next snacks please!",
+        "Squeak squeak! Victory dance!"
     )
 
     private val mistakePhrases = listOf(
-        "Oops!",
-        "Not quite!",
-        "Almost!",
-        "Keep looking!",
-        "Try again!"
+        "Whoopsy daisy!",
+        "Bonk! Not a word!",
+        "Nope, try again!",
+        "Squeak! Almost!",
+        "Haha, nice try!"
     )
 
     init {
@@ -81,9 +81,9 @@ class VoiceCoach(context: Context) {
                     ) {
                         engine.setLanguage(Locale.getDefault())
                     }
-                    // Cheerful Bookworm-like tone
-                    engine.setPitch(1.12f)
-                    engine.setSpeechRate(1.08f)
+                    // High-pitched, zippy chipmunk-style comedy coach
+                    engine.setPitch(CHIPMUNK_PITCH)
+                    engine.setSpeechRate(CHIPMUNK_SPEECH_RATE)
                     isReady = true
                 } else {
                     Log.w(TAG, "TextToSpeech init failed with status=$status")
@@ -112,7 +112,7 @@ class VoiceCoach(context: Context) {
     }
 
     fun speakNewCategoryRecord() {
-        speak("New high score! You're number one!")
+        speak("Whoa! New number one! Look at you!")
     }
 
     fun speakFeverRush(): String {
@@ -122,12 +122,12 @@ class VoiceCoach(context: Context) {
     }
 
     fun speakPowerTile(label: String): String {
-        speak(label)
+        speak("Ooh! $label!")
         return label
     }
 
     fun speakLuckyWord(): String {
-        val phrase = "Lucky crown bonus!"
+        val phrase = "Golden crown! Cha-ching!"
         speak(phrase)
         return phrase
     }
@@ -163,6 +163,8 @@ class VoiceCoach(context: Context) {
     private fun speak(text: String) {
         if (!isEnabled || !isReady) return
         try {
+            tts?.setPitch(CHIPMUNK_PITCH)
+            tts?.setSpeechRate(CHIPMUNK_SPEECH_RATE)
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "wr_voice_${Random.nextInt(10000)}")
         } catch (_: Throwable) {
             // Ignore TTS hardware errors
@@ -171,5 +173,7 @@ class VoiceCoach(context: Context) {
 
     private companion object {
         const val TAG = "VoiceCoach"
+        const val CHIPMUNK_PITCH = 1.88f
+        const val CHIPMUNK_SPEECH_RATE = 1.28f
     }
 }
