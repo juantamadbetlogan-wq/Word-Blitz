@@ -36,4 +36,29 @@ class AdManagerCacheTest {
         assertTrue(File(healthyJs, "index").exists())
         assertTrue(File(healthyWasm, "index").exists())
     }
+
+    @Test
+    fun cleansBrokenVariationsSeedAndPreservesStampedSeed() {
+        val cacheDir = tempFolder.newFolder("cache_seed")
+        val dataDir = tempFolder.newFolder("data_seed")
+        val appWebView = File(dataDir, "app_webview").apply { mkdirs() }
+
+        val seed = File(appWebView, "variations_seed")
+        val newSeed = File(appWebView, "variations_seed_new")
+        val stamp = File(appWebView, "variations_stamp")
+
+        // Seed without a valid stamp or empty staging seed should be cleaned
+        seed.writeBytes(byteArrayOf(1, 2, 3))
+        newSeed.writeBytes(byteArrayOf())
+        AdManager.repairWebViewCacheIfCorrupted(cacheDir, dataDir)
+        assertFalse(seed.exists())
+        assertFalse(newSeed.exists())
+
+        // Seed with a valid non-empty stamp should be preserved
+        seed.writeBytes(byteArrayOf(1, 2, 3, 4))
+        stamp.writeText("123456")
+        AdManager.repairWebViewCacheIfCorrupted(cacheDir, dataDir)
+        assertTrue(seed.exists())
+        assertTrue(stamp.exists())
+    }
 }

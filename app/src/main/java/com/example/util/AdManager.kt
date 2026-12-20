@@ -62,7 +62,7 @@ class AdManager(context: Context) {
         if (isInitialized) return
         isInitialized = true
         val gmsReady = withContext(Dispatchers.IO) {
-            repairWebViewCacheIfCorrupted(appContext.cacheDir)
+            repairWebViewCacheIfCorrupted(appContext.cacheDir, appContext.dataDir)
             isPlayServicesAvailable()
         }
         if (!gmsReady) {
@@ -247,7 +247,7 @@ class AdManager(context: Context) {
         @Volatile
         private var adsSdkInitialized = false
 
-        internal fun repairWebViewCacheIfCorrupted(cacheDir: File) {
+        internal fun repairWebViewCacheIfCorrupted(cacheDir: File, dataDir: File? = null) {
             try {
                 val webViewDir = File(cacheDir, "WebView")
                 val defaultDir = File(webViewDir, "Default")
@@ -282,8 +282,39 @@ class AdManager(context: Context) {
                 if (!httpCacheDir.exists()) {
                     httpCacheDir.mkdirs()
                 }
+
+                if (dataDir != null) {
+                    repairVariationsSeedIfCorrupted(dataDir)
+                }
             } catch (t: Throwable) {
                 Log.w(TAG, "WebView cache repair skipped: ${t.message}")
+            }
+        }
+
+        private fun repairVariationsSeedIfCorrupted(dataDir: File) {
+            val appWebViewDir = File(dataDir, "app_webview")
+            if (!appWebViewDir.isDirectory) return
+
+            val seedFile = File(appWebViewDir, "variations_seed")
+            val newSeedFile = File(appWebViewDir, "variations_seed_new")
+            val stampFile = File(appWebViewDir, "variations_stamp")
+
+            // Remove incomplete staging seed file if empty or non-file
+            if (newSeedFile.exists() && (!newSeedFile.isFile || newSeedFile.length() == 0L)) {
+                newSeedFile.delete()
+            }
+
+            // Remove empty or unstamped variations_seed so Chromium doesn't log missing-signature errors
+            val seedInvalid = seedFile.exists() && (
+                !seedFile.isFile ||
+                    seedFile.length() == 0L ||
+                    !stampFile.exists() ||
+                    stampFile.length() == 0L
+                )
+            if (seedInvalid) {
+                seedFile.delete()
+                if (newSeedFile.exists()) newSeedFile.delete()
+                if (stampFile.exists()) stampFile.delete()
             }
         }
     }
